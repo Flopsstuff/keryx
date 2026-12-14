@@ -356,8 +356,9 @@ static void render(int64_t now)
     static int last_volume = -1;
     static int64_t volume_until;
     static float speech, mic;  // the meters' levels, smoothed: quick up, slow down
-    const float t = now / 1e6f;
-    const float breath = 0.5f + 0.5f * sinf(2 * (float)M_PI * t / 3.0f);  // one breath in 3 s
+    // Phases come from the microseconds as an integer: seconds since the start as a float go in steps of 62 ms
+    // after 12 days and 125 ms after 24, and the comet went round in jumps until the board restarted
+    const float breath = 0.5f + 0.5f * sinf(2 * (float)M_PI * (now % 3000000) / 3e6f);  // one breath in 3 s
 
     memset(light, 0, sizeof(light));
     const int volume = cb.volume();
@@ -409,7 +410,7 @@ static void render(int64_t now)
         }
         case KERYX_PANEL_THINKING: {
             // a comet going round clockwise once a second, its tail a third of the ring
-            const float head = fmodf(t, 1.0f) * RING_PIXELS;
+            const float head = (now % 1000000) / 1e6f * RING_PIXELS;
             const float tail = RING_PIXELS / 3.0f;
             for (int i = 0; i < RING_PIXELS; i++) {
                 const float behind = fmodf(head - i + RING_PIXELS, RING_PIXELS);
