@@ -16,6 +16,10 @@ It runs anywhere on the board's network: next to Hermes (a Raspberry Pi, say) or
   (see [../docs/speech-providers.md](../docs/speech-providers.md)).
 - Hermes with its API server on: `API_SERVER_ENABLED=true` and an `API_SERVER_KEY` in `~/.hermes/.env`, and
   `API_SERVER_HOST=0.0.0.0` if the bridge runs on another machine.
+  To talk to another Hermes agent (profile) than the default one — say a `keryx` profile with a faster model and
+  fewer tools — give that profile an `API_SERVER_KEY` of its own in `~/.hermes/profiles/<profile>/.env` and point
+  the bridge at its prefix on the same listener: `HERMES_URL=http://<host>:8642/p/<profile>/v1` with that key as
+  `HERMES_API_KEY` (Hermes' `gateway.multiplex_profiles`; the default agent's key is refused there).
 - Python 3.10 or newer; systemd for running it as a service (Linux).
 
 ## Quick start
