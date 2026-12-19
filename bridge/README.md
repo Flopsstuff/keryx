@@ -179,7 +179,9 @@ user stops. Hermes only does the work:
 - Anything that needs an action, the user's data or current information the model hands to Hermes with three tools.
   `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, as in the chained pipeline, with
   the latest of the spoken conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
-  way (that request is dropped and a new one carries the change), `cancel_hermes` stops it.
+  way (that request is dropped and a new one carries the change; with none under way the change starts a task of
+  its own), `cancel_hermes` stops it. After a call the bridge did not carry out the model gets a turn to put it
+  right, since it has just told the user that it is being done.
 - With [voice ID](#voice-id) the model knows who is speaking too: the same tag goes into its conversation as a line
   that is nobody's turn, when the speaker changes or the recognition becomes much more or less sure. The first one
   comes from the wake phrase itself, the last second of the board's wake clip, so the model knows who called before

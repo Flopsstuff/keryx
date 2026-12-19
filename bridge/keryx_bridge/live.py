@@ -771,7 +771,12 @@ class LiveConversation(Conversation):
         elif name == "steer_hermes" and not text:
             output = {"error": "No change given."}
         elif name == "steer_hermes" and not self.working:
-            output = {"error": "No task is running; call ask_hermes to start one."}
+            # the task it means is over, its answer said: what the user adds to it is the next task, and the latest
+            # of the conversation, which goes with every request, says what it adds to
+            log("no task is running: the change is taken as a new task", self)
+            self.delegate(text)
+            output = {"status": "working", "note": "The earlier task was already finished, so this was started as a "
+                                                   "new one."}
         elif name == "steer_hermes":
             self.drop_task("the user changed it")
             self.delegate(text, changed=True)
@@ -792,8 +797,11 @@ class LiveConversation(Conversation):
         log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
         self.post({"type": "conversation.item.create",
                    "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
-        if len(words(self.said_now)) < 2 and name != "end_conversation":
-            self.owed = True  # a tool called in silence: the model gets a turn to say what it is doing
+        refused = "error" in output or output.get("status") == "busy"
+        if (len(words(self.said_now)) < 2 or refused) and name != "end_conversation":
+            # a tool called in silence: the model gets a turn to say what it is doing. And one after a call that was
+            # not carried out, whatever it has said: it has just promised the user something that is not happening
+            self.owed = True
 
     async def device(self, name, call_id, arguments, spoke):
         """What the speaker does itself: the volume, the microphone, the wake log."""
@@ -827,7 +835,7 @@ class LiveConversation(Conversation):
         log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
         await self.send({"type": "conversation.item.create",
                          "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
-        if not spoke:
+        if not spoke or "error" in output:  # as in tool(): what it said was done was not
             self.owed = True
 
     def delegate(self, request, changed=False):
