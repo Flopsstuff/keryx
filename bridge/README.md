@@ -182,12 +182,17 @@ user stops. Hermes only does the work:
 - Hermes' answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
   model's voice, speech tags included. While Hermes works the board plays its thinking loop and the model goes on
   talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.
+- The speaker itself the model works at once, without Hermes: `set_volume` ("сделай потише" takes half a second,
+  not the ten of a round trip through Hermes), `mute_microphone` (after its goodbye, for a time or until unmuted)
+  and `false_wake` (labels the wake in the wake log, as `wake_label.sh false` does, and stops listening).
 - A conversation ends as usual (silence, a stop phrase, the end command, the stop button, a false wake), and the
   model ends it itself after a goodbye (`end_conversation`).
 - When the live session cannot start (no sign-in, the subscription's limit, xAI away), that wake word gets the
   chained pipeline instead.
 
-The code is `keryx_bridge/live.py`, the model's instructions `keryx_bridge/prompts/live.md`. The model starts every
+The code is `keryx_bridge/live.py`. There are two prompts: `keryx_bridge/prompts/live.md` is the realtime model's
+instructions, and `keryx_bridge/prompts/live-agent.md` Hermes' system prompt in this mode, in place of `voice.md`:
+its requests come restated and already acknowledged, so it answers with the result only. The model starts every
 conversation anew: what was said before lives in Hermes' session only.
 
 The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), never on
@@ -202,6 +207,7 @@ second), under the Hermes profile named in `HERMES_URL`, so the bridge and Herme
 | `--live-threshold` | how sure xAI's voice detection must be that it hears speech, 0..1 (xAI's default 0.85) |
 | `--live-duck -12` | dB applied to the microphone while Keryx is talking, to keep its echo under the voice detection |
 | `--live-prompt` (`KERYX_LIVE_PROMPT_PATH`) | the model's instructions |
+| `--live-agent-prompt` (`KERYX_LIVE_AGENT_PROMPT_PATH`) | Hermes' system prompt in live mode |
 | `--live-hermes` (`KERYX_LIVE_HERMES`), `--live-hermes-home` (`KERYX_LIVE_HERMES_HOME`) | the Hermes checkout and home |
 
 What the log shows: `xAI → speech started` (`OVER KERYX` when it was talking, with the microphone level), `xAI →

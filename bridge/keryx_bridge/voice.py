@@ -344,6 +344,11 @@ def add_arguments(parser, save_dir):
                         default=config_path(env("KERYX_LIVE_PROMPT_PATH", str(PACKAGE / "prompts" / "live.md"))),
                         help="the realtime model's instructions (default KERYX_LIVE_PROMPT_PATH, else the bundled "
                              "prompts/live.md)")
+    parser.add_argument("--live-agent-prompt", type=config_path,
+                        default=config_path(env("KERYX_LIVE_AGENT_PROMPT_PATH",
+                                                str(PACKAGE / "prompts" / "live-agent.md"))),
+                        help="Hermes' system prompt for the tasks the realtime model hands it (default "
+                             "KERYX_LIVE_AGENT_PROMPT_PATH, else the bundled prompts/live-agent.md)")
     parser.add_argument("--live-hermes", default=env("KERYX_LIVE_HERMES", "~/.hermes/hermes-agent"),
                         help="the Hermes checkout whose Python mints the xAI client secret (default "
                              "KERYX_LIVE_HERMES, else ~/.hermes/hermes-agent)")
@@ -1048,20 +1053,22 @@ class Assistant:
         exchange.sentences += 1
         return 1
 
-    async def hermes_stream(self, text, exchange, conv, voice=None, thinking=True):
+    async def hermes_stream(self, text, exchange, conv, voice=None, thinking=True, system=None):
         heard = await self.voice_tag(voice, conv)
         if self.args.echo:
             for word in f"Ты сказал: {text}".split(" "):
                 exchange.mark("first_token")
                 yield word + " "
             return
-        system = self.args.system
+        system = system or self.args.system
         status = self.board.status() if hasattr(self.board, "status") else []
         if self.voiceid:
             status = status + [f"voice ID: knows {', '.join(self.voiceid.names[:-1])}, the people who live here; "
                                "every request is tagged with which of them is speaking, or unknown"]
-        if status:
-            system += "\n" + "\n".join(status)  # the prompt ends with its "Device status" section
+        # last, so that the lines above it stay the same from one request to the next; without it Hermes runs
+        # `date` for every "tomorrow"
+        status = status + [f"date and time: {time.strftime('%A, %d %B %Y, %H:%M')} local time"]
+        system += "\n" + "\n".join(status)  # the prompt ends with its "Device status" section
         session = self.session_id or self.hermes_session(conv)
         # only the new request: Hermes takes the history from the session
         content = "\n".join(self.notes + [f"{heard.text} {text}" if heard else text])

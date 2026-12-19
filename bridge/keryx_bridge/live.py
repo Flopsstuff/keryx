@@ -7,7 +7,9 @@ answers small talk and general questions in its own voice. Work it cannot do it 
 `ask_hermes` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, as in the
 chained pipeline), `steer_hermes` changes the task under way (that request is dropped and a new one carries the
 change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
-`force_message`: the exact text in the model's voice, with no second pass through the model.
+`force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
+controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
+ending the conversation. Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
 The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), not on an API key:
 for every conversation Hermes' own code mints a short-lived client secret (`GRANT`, run by Hermes' Python under the
@@ -52,11 +54,9 @@ TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
 CONTEXT_TURNS, CONTEXT_CHARS = 6, 900  # how much of the spoken conversation goes to Hermes with a request
 
-# in front of a request to Hermes; prompts/voice.md tells it that bracketed lines come from the bridge
-ASKED = ("[The live voice model restated this request from what the user said, and has already told them it is being "
-         "done. Answer with the result only, briefly: it is spoken to the user word for word.]")
-CHANGED = ("[The user changed their request while you were working on it; the live voice model restated the change. Do "
-           "the task as changed, and answer with the result only, briefly: it is spoken to the user word for word.]")
+# in front of a request to Hermes that replaces the one it was working on; prompts/live-agent.md tells it that
+# bracketed lines come from the bridge
+CHANGED = "[The user changed the request you were working on: this is the request as changed]"
 
 # run by Hermes' Python: a client secret on the subscription sign-in only, never on Hermes' xAI API key
 GRANT = """
@@ -94,6 +94,19 @@ TOOLS = [
              "Stop listening once your goodbye has been said. Call it in the same turn as a short goodbye, only when "
              "the user has made clear the conversation is over."),
 ]
+# what the speaker does itself, at once, without the agent; each is offered only when the board can do it
+VOLUME = function("set_volume",
+                  "Change how loud the speaker is, right away. The volume goes from 0 to 100 in steps of half a "
+                  "decibel: 10 is a clear step louder or quieter.",
+                  level="The new volume, 0 to 100, or a change from the present one such as +10 or -10.")
+MUTE = function("mute_microphone",
+                "Turn the microphone off, so that the speaker hears nothing, not even its wake word, until it is "
+                "unmuted or the time is up. It goes off once your goodbye has been said.",
+                minutes="For how many minutes; 0 for until someone unmutes it.")
+FALSE_WAKE = function("false_wake",
+                      "The user says the speaker woke up by mistake, that nobody called it: marks the wake that "
+                      "started this conversation as false, for training the wake word, and stops listening once you "
+                      "have confirmed it in a few words.")
 
 
 def hermes_home(args):
@@ -155,6 +168,8 @@ class LiveConversation(Conversation):
         self.turns = []  # (who, text) as spoken, for Hermes to know what a request refers to
         self.heard = None  # the voice ID task of the user's latest utterance
         self.chained = None  # the chained conversation that took over when the live session could not start
+        self.mute_after = None  # seconds to mute the microphone for (0: until unmuted), once the goodbye is said
+        self.agent_prompt = pathlib.Path(self.args.live_agent_prompt).expanduser().read_text().strip()
         self.answer_due = 0.0  # until then the model's own answer to the user goes first
         self.stopped_at = None  # when the user last stopped talking, for the latency lines
         self.quiet_since = start
@@ -210,8 +225,14 @@ class LiveConversation(Conversation):
     # ------------------------------------------------------------ the conversation
 
     def session_update(self, voice):
+        board = self.app.board
+        tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
+                                                 (MUTE, getattr(board, "mute_for", None)),
+                                                 (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
         prompt = pathlib.Path(self.args.live_prompt).expanduser().read_text().strip()
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
+        if getattr(board, "volume", None) is not None:
+            prompt += f"\n- Volume now: {board.volume} of 100"
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
@@ -222,7 +243,7 @@ class LiveConversation(Conversation):
             "audio": {"input": {"format": {"type": "audio/pcm", "rate": self.mic.rate},
                                 "transcription": {"model": "grok-transcribe"}},
                       "output": {"format": {"type": "audio/pcm", "rate": self.speaker.rate}}},
-            "tools": TOOLS,
+            "tools": tools,
         }}
 
     async def run(self, score):
@@ -280,6 +301,9 @@ class LiveConversation(Conversation):
         if self.ending:
             await self.app.board.sound("end", self)
         await self.app.board.listen_stop(self)
+        if self.mute_after is not None and self.ending:
+            muted = await self.app.board.mute_for(True, self.mute_after or None)
+            log(f"microphone muted on request: the board says {muted}", self)
         self.save()
 
     async def fall_back(self, score, why):
@@ -403,6 +427,8 @@ class LiveConversation(Conversation):
             if self.opened and self.response is None and self.pieces.empty() and not self.forced and \
                     self.speaker.queued() <= 0:
                 self.pieces.put_nowait((self.generation, None, None))  # an answer left open for more that never came
+            if self.mute_after is not None and not busy:
+                self.ending = "the microphone is muted on request"
             if self.end_after_answer and not busy:
                 self.ending = self.end_after_answer
             if self.ending:
@@ -487,7 +513,7 @@ class LiveConversation(Conversation):
             arguments = {}
         arguments = arguments if isinstance(arguments, dict) else {}
         text = str(arguments.get("request") or arguments.get("message") or "").strip()
-        log(f"xAI → tool {name}({text!r})", self)
+        log(f"xAI → tool {name}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})", self)
         if name == "ask_hermes" and not text:
             output = {"error": "No request given."}
         elif name == "ask_hermes" and self.working:
@@ -513,6 +539,9 @@ class LiveConversation(Conversation):
         elif name == "end_conversation":
             self.end_after_answer = "the model ended it"  # once what is being said, the goodbye, has been played
             output = {"status": "ending"}
+        elif name in ("set_volume", "mute_microphone", "false_wake"):
+            self.spawn(self.device(name, call_id, arguments, len(words(self.said_now)) >= 2))
+            return  # answered when the board has
         else:
             output = {"error": f"Unknown tool: {name}"}
         log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
@@ -520,6 +549,41 @@ class LiveConversation(Conversation):
                    "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         if len(words(self.said_now)) < 2 and name != "end_conversation":
             self.owed = True  # a tool called in silence: the model gets a turn to say what it is doing
+
+    async def device(self, name, call_id, arguments, spoke):
+        """What the speaker does itself: the volume, the microphone, the wake log."""
+        board = self.app.board
+        try:
+            if name == "set_volume":
+                level = re.fullmatch(r"([+\-−]?)(\d{1,3})", str(arguments.get("level") or "").replace(" ", ""))
+                if not level:
+                    output = {"error": "level is a volume from 0 to 100, or a change such as +10 or -10"}
+                else:
+                    number = min(100, int(level[2]))
+                    message = {"delta": -number if level[1] in ("-", "−") else number} if level[1] \
+                        else {"value": number}
+                    volume = await board.set_volume(message)
+                    output = {"volume": volume} if volume is not None else {"error": "the speaker did not answer"}
+            elif name == "mute_microphone":
+                try:
+                    minutes = max(0.0, float(str(arguments.get("minutes") or 0).replace(",", ".")))
+                except ValueError:
+                    minutes = 0.0
+                self.mute_after = minutes * 60
+                output = {"status": "the microphone goes off once your goodbye has been said"}
+            else:
+                wake = await board.label_wake("false")
+                if wake:
+                    self.end_after_answer = "a false wake, the user said"
+                output = {"labelled": wake["id"]} if wake else {"error": "there is no wake to label"}
+        except Exception as e:  # noqa: BLE001 - the model hears that it did not work
+            log(f"ERROR in {name}: {e!r}", self)
+            output = {"error": str(e)[:200]}
+        log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
+        await self.send({"type": "conversation.item.create",
+                         "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
+        if not spoke:
+            self.owed = True
 
     def delegate(self, request, changed=False):
         self.asked += 1
@@ -548,10 +612,10 @@ class LiveConversation(Conversation):
         """One request to Hermes; its answer is said sentence by sentence as it comes."""
         log(f"--- request {exchange.number} to Hermes{' (a change)' if changed else ''}: {request!r}", self)
         heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the request
-        text = "\n".join(part for part in (self.context(), CHANGED if changed else ASKED,
+        text = "\n".join(part for part in (self.context(), CHANGED if changed else "",
                                            f"{heard.text} {request}" if heard else request) if part)
         reply, spoken, t0 = "", "", time.monotonic()
-        stream = self.app.hermes_stream(text, exchange, self, thinking=False)
+        stream = self.app.hermes_stream(text, exchange, self, thinking=False, system=self.agent_prompt)
         following = None  # the read of the next piece of the answer
         try:
             while True:
@@ -651,9 +715,10 @@ class LiveConversation(Conversation):
             "0.5 s", self)
         if over:
             self.barge_in()  # xAI has stopped its own response itself
-        if self.end_after_answer:
-            log(f"the user goes on: the conversation does not end ({self.end_after_answer})", self)
-            self.end_after_answer = None
+        if self.end_after_answer or self.mute_after is not None:
+            log("the user goes on: the conversation does not end "
+                f"({self.end_after_answer or 'the microphone was to be muted'})", self)
+            self.end_after_answer = self.mute_after = None
 
     def on_speech_stopped(self, event):
         self.user_talking = False

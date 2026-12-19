@@ -148,6 +148,9 @@ class Link:
         self.mute_changed = asyncio.Event()
         self.console_waiting = {}  # id -> future of the board's output
         self.console_id = 0
+        # what the bridge can do besides: the live voice model's own controls (live.py), set by the Bridge
+        self.mute_for = None  # async (value, seconds or None) -> the state the board reports
+        self.label_wake = None  # async (label) -> the wake it labelled, or None
 
     async def send(self, message, conversation=None):
         if self.ws is None or self.ws.closed:
@@ -320,6 +323,9 @@ class Bridge:
         self.saved_log_task = None  # a reference, so that the task is not collected while it runs
         self.wakelog = WakeLog(args.wakes) if args.wakes else None
         log(f"wake log: {self.wakelog.folder if self.wakelog else 'off'}")
+        self.link.mute_for = self.mute
+        if self.wakelog is not None:
+            self.link.label_wake = lambda label: asyncio.to_thread(self.wakelog.label, label, None)
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
         self.wake_checks = set()  # running checks, so that the tasks are not collected
         self.wake_at = None  # (when, microphone frame) of the latest wake message: where its clip ends
@@ -433,19 +439,24 @@ class Bridge:
                                      status=400)
         if self.link.ws is None:
             return web.json_response({"error": "no board connected"}, status=503)
+        muted = await self.mute(body["value"], body.get("for"))
+        if muted is None:
+            return web.json_response({"error": "the board did not answer (firmware without mute?)"}, status=504)
+        return web.json_response({"muted": muted, "muted_until": self.link.muted_until})
+
+    async def mute(self, value, seconds=None):
+        """Mutes or unmutes the microphone, for `seconds` when given (the bridge's timer); the state the board
+        reports back, or None when it does not answer."""
         if self.unmute_task is not None:
             self.unmute_task.cancel()
             self.unmute_task, self.link.muted_until = None, None
-        muted = await self.link.set_mute(body["value"])
-        if muted is None:
-            return web.json_response({"error": "the board did not answer (firmware without mute?)"}, status=504)
-        seconds = body.get("for")
-        if muted and isinstance(seconds, (int, float)) and seconds > 0:
+        muted = await self.link.set_mute(value)
+        if muted and isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
             self.link.muted_until = time.time() + seconds
             self.unmute_task = asyncio.create_task(self.unmute_after(seconds))
             log(f"microphone muted for {seconds:.0f} s, until "
                 f"{time.strftime('%H:%M:%S', time.localtime(self.link.muted_until))}")
-        return web.json_response({"muted": muted, "muted_until": self.link.muted_until})
+        return muted
 
     async def unmute_after(self, seconds):
         await asyncio.sleep(seconds)
