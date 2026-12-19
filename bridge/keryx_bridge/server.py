@@ -543,12 +543,15 @@ class Bridge:
         t0 = time.monotonic()
         alone = asyncio.create_task(self.wake_transcript(pcm))
         tail = await self.wake_tail(received)
-        texts = [await alone] + ([await self.wake_transcript(pcm + tail)] if tail else [])
-        texts = [text for text in texts if text is not None]
-        if not texts:
-            return  # logged where it failed: the wake stands
+        asked = [await alone] + ([await self.wake_transcript(pcm + tail)] if tail else [])
+        texts = [text for text in asked if text is not None]
         # one of the two is enough: xAI loses the cut-off name in one, and the wake phrase behind speech in the other
-        heard, text = next(((why, text) for text in texts if (why := stands(text))), (None, texts[-1]))
+        heard, text = next(((why, text) for text in texts if (why := stands(text))), (None, texts[-1] if texts else ""))
+        if heard is None and len(texts) < len(asked):
+            # each of the two finds what the other loses: with one missing there is not enough to end a conversation
+            if texts:
+                log(f"wake check: xAI heard {texts[0]!r} and one transcript did not come: the wake stands")
+            return
         conv = target
         if conv is None and following is not None:
             latest = self.assistant.conversation
