@@ -206,6 +206,7 @@ second), under the Hermes profile named in `HERMES_URL`, so the bridge and Herme
 | `--live-silence 700` | ms of silence after which the user's turn is over |
 | `--live-threshold` | how sure xAI's voice detection must be that it hears speech, 0..1 (xAI's default 0.85) |
 | `--live-duck -12` | dB applied to the microphone while Keryx is talking, to keep its echo under the voice detection |
+| `--no-barge-in` | talking over Keryx does not stop the board: what xAI has sent of the answer is played out (xAI itself still stops writing it) |
 | `--live-prompt` (`KERYX_LIVE_PROMPT_PATH`) | the model's instructions |
 | `--live-agent-prompt` (`KERYX_LIVE_AGENT_PROMPT_PATH`) | Hermes' system prompt in live mode |
 | `--live-hermes` (`KERYX_LIVE_HERMES`), `--live-hermes-home` (`KERYX_LIVE_HERMES_HOME`) | the Hermes checkout and home |

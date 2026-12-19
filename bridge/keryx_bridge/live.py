@@ -760,8 +760,11 @@ class LiveConversation(Conversation):
                                                  "start": event.get("audio_start_ms")}
         log(f"xAI → speech started{' OVER KERYX' if over else ''}: mic {self.mic.level(0.5):.0f} dBFS over the last "
             "0.5 s", self)
-        if over:
+        if over and self.args.barge_in:
             self.barge_in()  # xAI has stopped its own response itself
+        elif over:
+            # xAI stops writing its answer whatever we do; what it has already sent, usually most of it, is played out
+            log("talking over Keryx: what it has received of its answer is played out (--no-barge-in)", self)
         if self.end_after_answer or self.mute_after is not None:
             log("the user goes on: the conversation does not end "
                 f"({self.end_after_answer or 'the microphone was to be muted'})", self)

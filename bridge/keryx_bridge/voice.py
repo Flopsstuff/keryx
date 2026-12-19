@@ -266,7 +266,8 @@ def add_arguments(parser, save_dir):
     parser.add_argument("--no-thinking-sound", dest="thinking_sound", action="store_false",
                         help="do not ask the board for its quiet \"thinking\" loop while Hermes works")
     parser.add_argument("--no-barge-in", dest="barge_in", action="store_false",
-                        help="do not stop an answer when the user talks or says the wake word")
+                        help="do not stop an answer when the user talks or says the wake word (in live mode xAI "
+                             "still stops writing its answer: what it has sent by then is played out)")
     parser.add_argument("--follow-up", type=float, default=float(env("KERYX_FOLLOW_UP", "7")),
                         help="seconds to wait for the next request after an answer before the conversation ends "
                              "(default KERYX_FOLLOW_UP, else 7; 0 ends it after one answer)")
