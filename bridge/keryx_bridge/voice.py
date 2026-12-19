@@ -324,6 +324,32 @@ def add_arguments(parser, save_dir):
                              "(default KERYX_STOP_PHRASES_PATH, else the bundled stop_phrases.txt)")
     parser.add_argument("--no-stop-phrases", dest="stop_phrases", action="store_const", const=None,
                         help="no stop phrases: a conversation ends by silence, the button or the end command")
+    parser.add_argument("--live", action="store_true",
+                        default=env("KERYX_LIVE", "off").lower() in ("1", "on", "yes", "true"),
+                        help="xAI's realtime voice model holds the conversation, full duplex, on the "
+                             "xAI subscription Hermes is signed in with, and hands work to Hermes, instead of STT → "
+                             "Hermes → TTS (live.py; default KERYX_LIVE, else off)")
+    parser.add_argument("--live-voice", default=env("KERYX_LIVE_VOICE", ""),
+                        help="the realtime voice: eve, ara, rex, sal or leo (default KERYX_LIVE_VOICE, else "
+                             "voice.grok_live.voice of the Hermes profile)")
+    parser.add_argument("--live-silence", type=int, default=700,
+                        help="ms of silence after which xAI takes the user's turn for finished (default 700)")
+    parser.add_argument("--live-threshold", type=float,
+                        help="how sure xAI's voice detection must be that it hears speech, 0..1; higher lets less of "
+                             "Keryx's own echo through (default: xAI's own, 0.85)")
+    parser.add_argument("--live-duck", type=float, default=0.0,
+                        help="dB applied to the microphone while Keryx is talking, e.g. -12, so that its echo stays "
+                             "under the voice detection (default 0: the microphone as it is)")
+    parser.add_argument("--live-prompt", type=config_path,
+                        default=config_path(env("KERYX_LIVE_PROMPT_PATH", str(PACKAGE / "prompts" / "live.md"))),
+                        help="the realtime model's instructions (default KERYX_LIVE_PROMPT_PATH, else the bundled "
+                             "prompts/live.md)")
+    parser.add_argument("--live-hermes", default=env("KERYX_LIVE_HERMES", "~/.hermes/hermes-agent"),
+                        help="the Hermes checkout whose Python mints the xAI client secret (default "
+                             "KERYX_LIVE_HERMES, else ~/.hermes/hermes-agent)")
+    parser.add_argument("--live-hermes-home", default=env("KERYX_LIVE_HERMES_HOME", ""),
+                        help="the Hermes home (profile) whose xAI sign-in is used (default KERYX_LIVE_HERMES_HOME, "
+                             "else the profile in the Hermes URL, else ~/.hermes)")
     parser.add_argument("--meter", type=float, default=2.0,
                         help="seconds between STT level lines during a conversation (default 2)")
     parser.add_argument("--heartbeat", type=float, default=15.0,
@@ -923,7 +949,10 @@ class Assistant:
             self.conversation.on_wake(score)
             return
         self.conversations += 1
-        self.conversation = Conversation(self, self.conversations, time.monotonic(), frame)
+        kind = Conversation
+        if self.args.live:
+            from .live import LiveConversation as kind  # live.py builds on this module
+        self.conversation = kind(self, self.conversations, time.monotonic(), frame)
         self.hermes_session(self.conversation)
         self.conversation.task = asyncio.create_task(self.conversation.run(score))
 
@@ -1019,7 +1048,7 @@ class Assistant:
         exchange.sentences += 1
         return 1
 
-    async def hermes_stream(self, text, exchange, conv, voice=None):
+    async def hermes_stream(self, text, exchange, conv, voice=None, thinking=True):
         heard = await self.voice_tag(voice, conv)
         if self.args.echo:
             for word in f"Ты сказал: {text}".split(" "):
@@ -1040,7 +1069,7 @@ class Assistant:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
         body = {"model": self.model, "stream": True, "messages": messages}
         headers = {**self.hermes, "X-Hermes-Session-Id": session, "X-Hermes-Session-Key": self.args.session_key}
-        if self.args.thinking_sound:
+        if self.args.thinking_sound and thinking:
             # the board loops a quiet "thinking" sound until we play something louder than -54 dBFS, or for 60 s
             await self.board.sound("thinking", conv)
             exchange.keepalive = asyncio.create_task(self.keep_thinking(exchange, conv))
