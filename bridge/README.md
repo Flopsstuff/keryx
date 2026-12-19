@@ -166,6 +166,57 @@ in [`voiceid/`](../voiceid/README.md) and are not in git.
   cosines, pause, the transcript). Guests' voices land there too. `KERYX_VOICEID_LOG` moves it,
   `KERYX_VOICEID_LOG_DAYS` (90) is how long it keeps, `--no-voiceid-log` turns it off.
 
+## Live mode
+
+`keryx-bridge run --live` (or `KERYX_LIVE=on`) replaces speech-to-text → Hermes → text-to-speech with one full-duplex
+voice model, xAI's Voice Agent API (`wss://api.x.ai/v1/realtime`): the board's microphone goes up and the model's
+speech comes down over one WebSocket for the whole conversation. The model hears the room while it talks, decides
+itself when a turn is over or the user interrupts (the bridge then stops the board and tells the model how much of
+its answer was heard), and answers small talk and general questions in its own voice, about half a second after the
+user stops. Hermes only does the work:
+
+- Anything that needs an action, the user's data or current information the model hands to Hermes with three tools.
+  `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, as in the chained pipeline, with
+  the latest of the spoken conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
+  way (that request is dropped and a new one carries the change), `cancel_hermes` stops it.
+- Hermes' answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
+  model's voice, speech tags included. While Hermes works the board plays its thinking loop and the model goes on
+  talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.
+- The speaker itself the model works at once, without Hermes: `set_volume` ("сделай потише" takes half a second,
+  not the ten of a round trip through Hermes), `mute_microphone` (after its goodbye, for a time or until unmuted)
+  and `false_wake` (labels the wake in the wake log, as `wake_label.sh false` does, and stops listening).
+- A conversation ends as usual (silence, a stop phrase, the end command, the stop button, a false wake), and the
+  model ends it itself after a goodbye (`end_conversation`).
+- When the live session cannot start (no sign-in, the subscription's limit, xAI away), that wake word gets the
+  chained pipeline instead.
+
+The code is `keryx_bridge/live.py`. There are two prompts: `keryx_bridge/prompts/live.md` is the realtime model's
+instructions, and `keryx_bridge/prompts/live-agent.md` Hermes' system prompt in this mode, in place of `voice.md`:
+its requests come restated and already acknowledged, so it answers with the result only. The model starts every
+conversation anew: what was said before lives in Hermes' session only.
+
+The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), never on
+`XAI_API_KEY`: for every conversation the bridge has Hermes' own Python mint a short-lived client secret (about a
+second), under the Hermes profile named in `HERMES_URL`, so the bridge and Hermes must be on the same machine.
+`say.sh` and the chained fallback still use `XAI_API_KEY` and `XAI_VOICE`.
+
+| Option | What |
+|---|---|
+| `--live-voice` (`KERYX_LIVE_VOICE`) | eve, ara, rex, sal or leo; default `voice.grok_live.voice` of the Hermes profile |
+| `--live-silence 700` | ms of silence after which the user's turn is over |
+| `--live-threshold` | how sure xAI's voice detection must be that it hears speech, 0..1 (xAI's default 0.85) |
+| `--live-duck -12` | dB applied to the microphone while Keryx is talking, to keep its echo under the voice detection |
+| `--no-barge-in` | talking over Keryx does not stop the board: what xAI has sent of the answer is played out (xAI itself still stops writing it) |
+| `--live-prompt` (`KERYX_LIVE_PROMPT_PATH`) | the model's instructions |
+| `--live-agent-prompt` (`KERYX_LIVE_AGENT_PROMPT_PATH`) | Hermes' system prompt in live mode |
+| `--live-hermes` (`KERYX_LIVE_HERMES`), `--live-hermes-home` (`KERYX_LIVE_HERMES_HOME`) | the Hermes checkout and home |
+
+What the log shows: `xAI → speech started` (`OVER KERYX` when it was talking, with the microphone level), `xAI →
+heard …` with the share of the words that Keryx itself had said, the time from the end of the user's speech to the
+first audio, every request to Hermes, and a line at the end of every conversation counting the interruptions that
+look like Keryx's own echo. `--save` keeps what went to xAI as WAV. The board stops streaming 120 s after a wake
+word, which ends a live conversation.
+
 ## Wake log
 
 Every wake word is kept for training it: at each detection the board POSTs the last 3 s the wake word heard (its
@@ -178,13 +229,16 @@ to). False wakes go into the wake word's negatives ([../wakeword/README.md](../w
 **Wake check.** The wake word on the board sometimes fires on room noise (a creak, a whistle). So each clip also
 goes to xAI's batch speech-to-text with the wake phrase as key terms (`keyterm`: "Hey Keryx", "Хэй Керикс",
 "Керикс", "Keryx"); without them xAI writes a real wake as "Hey kids" or "Take care", with them as "Hey Keryx", while
-noise comes back empty. When the transcript has no word that is Keryx in one of its spellings, the conversation that
-wake started ends at once, about a second after the wake, with the board's end chime and ring, and the clip's JSON
-gets `"stt"` (what xAI heard) and `"guess": "false"` (`"true"` otherwise; wakes in the middle of a conversation are
-only noted). If xAI does not answer within 2 s, the wake stands. The key terms also pull towards Keryx what merely
-sounds like it ("Hey, Eric"): this catches noise, not similar words. `KERYX_WAKE_CHECK=off` (or `--no-wake-check`)
-turns it off, `KERYX_WAKE_KEYTERMS` (comma-separated, or `--wake-keyterms`) changes the key terms,
-`--wake-check-timeout` the 2 s.
+noise comes back empty. The clip ends the moment the wake word fires, before the end of "Keryx", so xAI transcribes
+it twice: as it is, and with the 0.3 s that follow from the board's microphone stream. The wake stands when either
+transcript has a word that is Keryx in one of its spellings, or the "hey" in front of it (the name is what xAI loses
+first: "Hey", "Hey Kex"). Otherwise (nothing heard, or other words) the conversation that wake started ends at once,
+about a second after the wake, with the board's end chime and ring. The clip's JSON gets `"stt"` (what xAI heard) and
+`"guess"` (`"true"` or
+`"false"`; wakes in the middle of a conversation are only noted). If xAI does not answer within 2 s, the wake
+stands. The key terms also pull towards Keryx what merely sounds like it ("Hey, Eric"): this catches noise, not
+similar words. `KERYX_WAKE_CHECK=off` (or `--no-wake-check`) turns it off, `KERYX_WAKE_KEYTERMS` (comma-separated,
+or `--wake-keyterms`) changes the key terms, `--wake-check-timeout` the 2 s.
 
 `KERYX_WAKES` (or `--wakes DIR`) moves it, `--no-wakes` turns it off. The clips are the household's voices: they
 stay on this machine and out of git. A clip is 96 KB; nothing is deleted.
