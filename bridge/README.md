@@ -179,6 +179,11 @@ user stops. Hermes only does the work:
   `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, as in the chained pipeline, with
   the latest of the spoken conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
   way (that request is dropped and a new one carries the change), `cancel_hermes` stops it.
+- With [voice ID](#voice-id) the model knows who is speaking too: the same tag goes into its conversation as a line
+  that is nobody's turn, when the speaker changes or the recognition becomes much more or less sure. The first one
+  comes from the wake phrase itself, the last second of the board's wake clip, so the model knows who called before
+  the first utterance is over (an utterance's own voice ID is ready only after the answer to it has begun). The
+  names then reach xAI, as they reach Hermes.
 - Hermes' answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
   model's voice, speech tags included. While Hermes works the board plays its thinking loop and the model goes on
   talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.

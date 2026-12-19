@@ -18,7 +18,9 @@ profile the bridge talks to), so Hermes stays the only one that refreshes the si
 A LiveConversation takes the place of voice.py's Conversation for the same Assistant, microphone, speaker and
 board, and ends the same ways: silence, a stop phrase, the end command, the stop button, a false wake; the model can
 also end it itself after a goodbye (`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
-that led to them. When the live session cannot start (no sign-in, the subscription's limit, xAI away) the wake word
+that led to them, and the model is told who is speaking with the same tag as a line of the conversation: first from
+the wake phrase in the board's wake clip, so that it knows before the first utterance is over, then whenever an
+utterance changes it. When the live session cannot start (no sign-in, the subscription's limit, xAI away) the wake word
 gets the chained pipeline instead.
 
 What the log shows: every time xAI's voice detection heard speech, whether Keryx was talking at
@@ -50,6 +52,8 @@ ANSWER_WAIT = 1.5  # s after the user stops that the model's own answer goes fir
 ASKED_WAIT = 2.5  # s a response we asked for may stay unacknowledged before we stop waiting for it
 MIC_STALL = 2.0  # s without microphone frames: the board has stopped streaming
 SETUP_WAIT = 5.0  # s xAI has to take the session's settings before the wake word gets the chained pipeline
+WAKE_VOICE = 1.0  # s of the wake clip's end that voice ID hears: the wake phrase without the room before it
+VOICE_NEWS = 0.15  # the model hears of the same speaker again when voice ID's confidence moved by this much
 TAIL_WAIT = 0.6  # s without more text after which the end of a sentence is said, though no next one has begun
 TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
@@ -167,7 +171,9 @@ class LiveConversation(Conversation):
         self.relaying = False  # the response in progress says Hermes' words
         self.thinking = None  # when the board was last asked for its thinking loop, while it may still be on
         self.turns = []  # (who, text) as spoken, for Hermes to know what a request refers to
-        self.heard = None  # the voice ID task of the user's latest utterance
+        self.heard = None  # the voice ID task of the user's latest utterance, or of the wake phrase before any
+        self.told = None  # (name, confidence) of the voice tag the model was told last
+        self.untold = None  # a voice tag that came before the session was up
         self.chained = None  # the chained conversation that took over when the live session could not start
         self.mute_after = None  # seconds to mute the microphone for (0: until unmuted), once the goodbye is said
         self.agent_prompt = pathlib.Path(self.args.live_agent_prompt).expanduser().read_text().strip()
@@ -234,6 +240,11 @@ class LiveConversation(Conversation):
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
             prompt += f"\n- Volume now: {board.volume} of 100"
+        if self.app.voiceid:
+            prompt += (f"\n- Voice recognition: on; it knows {', '.join(self.app.voiceid.names[:-1])}, the people who "
+                       "live here")
+        else:
+            prompt += "\n- Voice recognition: off"
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
@@ -277,6 +288,7 @@ class LiveConversation(Conversation):
                 raise
             async with ws:
                 self.ws = ws
+                self.tell_voice()  # who called, if the wake clip has already said
                 backlog = (self.mic.frames - self.frame) / self.mic.rate + self.args.preroll
                 log(f"live: xAI session ready in {(time.monotonic() - t0) * 1000:.0f} ms, voice {voice}, "
                     f"{self.args.live_silence} ms of silence ends a turn"
@@ -722,9 +734,9 @@ class LiveConversation(Conversation):
         return sum(any(similar(w, said) for said in self.said) for w in heard) / len(heard)
 
     def hear_voice(self, utterance, text):
-        """Voice ID of an utterance from its sound, run in a thread: a task that gives its Heard, or None without
-        voice ID or the utterance's times. xAI counts them in ms of the audio it was sent; the end comes after the
-        silence that ended the turn. The voice ID log, if on, gets the utterance with its text."""
+        """Voice ID of an utterance from its sound: a task that gives its Heard, or None without voice ID or the
+        utterance's times. xAI counts them in ms of the audio it was sent; the end comes after the silence that ended
+        the turn. The voice ID log, if on, gets the utterance with its text."""
         if self.voice is None or utterance.get("start") is None or utterance.get("end") is None:
             return None
         rate = self.mic.rate
@@ -734,8 +746,23 @@ class LiveConversation(Conversation):
                                 int(self.cursor0 + (end + VOICE_PAD) * rate))
         if len(pcm) < 0.3 * STT_RATE:
             return None
-        audio = pcm.astype(np.float32) / 32768
-        voicelog = self.app.voicelog
+        return self.voice_task(pcm.astype(np.float32) / 32768, start, end, text)
+
+    def hear_wake(self, pcm):
+        """Voice ID of the wake phrase, from the end of the board's wake clip (16 kHz PCM16 that ends where the wake
+        word fired): who called is known before the session is up, and the model is told ahead of the first
+        utterance, whose own voice ID comes only after the answer to it has begun. The first utterance's belief
+        starts from it. Not kept in the voice ID log: the clip is in the wake log."""
+        if self.voice is None or self.heard is not None or len(pcm) < STT_RATE:
+            return
+        audio = np.frombuffer(pcm, dtype=np.int16)[-int(WAKE_VOICE * STT_RATE):].astype(np.float32) / 32768
+        end = self.args.preroll  # where the wake word fired, on the clock of the audio xAI gets
+        self.heard = self.voice_task(audio, end - WAKE_VOICE, end, None)
+
+    def voice_task(self, audio, start, end, text):
+        """Voice ID in a thread; its tag goes to the log and, when it is news, to the model. text None: the wake
+        phrase."""
+        voicelog = self.app.voicelog if text is not None else None
 
         def work():
             heard = self.voice.hear(audio, start, end)
@@ -746,11 +773,35 @@ class LiveConversation(Conversation):
         task = asyncio.create_task(asyncio.to_thread(work))
 
         def done(t):
-            if not t.cancelled():
-                log(f"voice ID: ERROR {t.exception()!r}" if t.exception() else f"voice: {t.result().describe()}", self)
+            if t.cancelled():
+                return
+            if t.exception():
+                log(f"voice ID: ERROR {t.exception()!r}", self)
+                return
+            log(f"voice: {t.result().describe()}" + ("" if text is not None else ", the wake phrase"), self)
+            self.tell_voice(t.result())
 
         task.add_done_callback(done)
         return task
+
+    def tell_voice(self, heard=None):
+        """Tells the model who is speaking: the voice tag as a line of the conversation that is nobody's turn. Only
+        when it is news: another speaker, or the same one much more or less surely. Before the session is up the
+        tag waits for it."""
+        heard = heard or self.untold
+        if heard is None or self.state == "over":
+            return
+        if self.ws is None:
+            self.untold = heard
+            return
+        self.untold = None
+        if self.told and self.told[0] == heard.name and abs(self.told[1] - heard.confidence) < VOICE_NEWS:
+            return
+        self.told = (heard.name, heard.confidence)
+        log(f"xAI ← {heard.text}: who is speaking", self)
+        self.post({"type": "conversation.item.create",
+                   "item": {"type": "message", "role": "system",
+                            "content": [{"type": "input_text", "text": heard.text}]}})
 
     def on_speech_started(self, event):
         over = self.speaking

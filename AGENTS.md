@@ -173,7 +173,9 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   `set_volume.sh` / `say.sh` / `mute.sh` so Hermes on the same host can use them, and the date and time (last, so
   that the rest stays the same between requests);
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
-  in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. The
+  in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. In
+  live mode the realtime model is told too, with the same tag as a line of the conversation: first from the wake
+  phrase at the end of the wake clip, then whenever an utterance changes it. The
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
   code, docs or the prompt;
