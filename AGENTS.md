@@ -148,7 +148,8 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   or the end command (`end.sh`, `POST /keryx/end`, which Hermes runs when told the conversation is over);
 - the bridge keeps no chat history: each request carries only the new utterance with `X-Hermes-Session-Id`, and
   Hermes loads the history from that session. The session outlives conversations — a wake word within
-  `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 1h) of the last exchange continues it — and survives restarts
+  `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 30m) of the last phrase said or heard continues it; the wake word
+  alone does not count — and survives restarts
   (`~/.local/state/keryx/session.json`). Interruptions and `say.sh` reach Hermes as bracketed notes before the next
   request (`Assistant.notes`), since Hermes stores whole answers;
 - `text.done` is sent to xAI TTS after every sentence: xAI otherwise holds back each sentence's end until more text

@@ -1038,6 +1038,7 @@ class LiveConversation(Conversation):
             return
         print(f"\n    you:   {text}\n", flush=True)
         self.exchanges += 1
+        self.app.touch()  # a phrase: the Hermes session's idle time counts from the last one
         self.turns.append(("User", text))
         self.heard = self.hear_voice(utterance, text) or self.heard
         phrases = self.app.stop_phrases
@@ -1094,6 +1095,7 @@ class LiveConversation(Conversation):
             self.calls[item["call_id"]] = item
 
     def on_response_done(self, event):
+        self.app.touch()  # Keryx's phrase counts as the user's does
         response = event.get("response") or {}
         status = response.get("status")
         usage = event.get("usage") or response.get("usage") or {}

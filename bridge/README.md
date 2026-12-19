@@ -137,10 +137,12 @@ text-to-speech, playback and interruptions.
   when it changes.
   `KERYX_STOP_PHRASES_PATH` (or `--stop-phrases FILE`) points at another file, `--no-stop-phrases` turns them off.
   Hermes gets a note with the next request.
-- `KERYX_SESSION_TIMEOUT` — how long Hermes remembers the conversation (`1h`). Hermes keeps the history in one of
+- `KERYX_SESSION_TIMEOUT` — how long Hermes remembers the conversation (`30m`). Hermes keeps the history in one of
   its sessions (`X-Hermes-Session-Id` `keryx-<date>-<time>`, memory scope `X-Hermes-Session-Key: keryx`): a wake
-  word within this time of the last exchange continues it, a later one starts a new session. The bridge remembers
-  the session in `~/.local/state/keryx/session.json`, so a restart does not lose it.
+  word within this time of the last phrase, the user's or Keryx's, continues it; a later one starts a new session,
+  a new chat. It is time without talk: the wake word itself is not a phrase, so one that nobody follows up, or that
+  was noise, does not keep a session going. The bridge remembers the session in
+  `~/.local/state/keryx/session.json`, so a restart does not lose it.
 - `keryx-bridge run` options, also usable in the service's `ExecStart`: `--follow-up`, `--session-timeout`,
   `--languages` (what speech-to-text may report, `ru,en,pl`), `--gain`, `--no-barge-in`,
   `--echo` (no Hermes: says back what it heard, for testing the audio path). `--diagnose-barge-in [DIR]` logs each

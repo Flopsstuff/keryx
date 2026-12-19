@@ -5,8 +5,8 @@ every utterance goes to Hermes' OpenAI-compatible /v1/chat/completions (streamed
 the reply goes to xAI text-to-speech over a WebSocket that stays open and on to the speaker. The conversation goes
 on after an answer, so the next request needs no wake word, and ends after --follow-up seconds of silence. Talking
 over an answer (or saying the wake word) stops it. Hermes keeps the history in one of its sessions
-(X-Hermes-Session-Id): a wake word within --session-timeout of the last exchange continues it, a later one starts a
-new session. The microphone also hears Keryx itself: a transcribed word is
+(X-Hermes-Session-Id): a wake word within --session-timeout of the last phrase said or heard continues it, a later
+one starts a new session. The microphone also hears Keryx itself: a transcribed word is
 taken for that echo when its timestamp falls into a moment the speaker was playing and Keryx said the same word up
 to its ending.
 
@@ -295,10 +295,10 @@ def add_arguments(parser, save_dir):
                         help="give up when nothing is heard this many seconds after the wake (default 6)")
     parser.add_argument("--hermes-timeout", type=float, default=120.0,
                         help="seconds Hermes may stay silent mid-answer (default 120)")
-    parser.add_argument("--session-timeout", type=duration, default=env("KERYX_SESSION_TIMEOUT", "1h"),
-                        help="a wake word this long after the last exchange starts a new Hermes session; sooner, it "
-                             "continues the last one (90s, 30m, 2h; default KERYX_SESSION_TIMEOUT, else 1h; "
-                             "0: a new session on every wake word)")
+    parser.add_argument("--session-timeout", type=duration, default=env("KERYX_SESSION_TIMEOUT", "30m"),
+                        help="a wake word this long after the last phrase, the user's or Keryx's, starts a new Hermes "
+                             "session; sooner, it continues the last one (90s, 30m, 2h; default "
+                             "KERYX_SESSION_TIMEOUT, else 30m; 0: a new session on every wake word)")
     parser.add_argument("--session-key", default=env("KERYX_HERMES_SESSION_KEY", "keryx"),
                         help="X-Hermes-Session-Key: the scope of Hermes' long-term memory for the voice channel "
                              "(default KERYX_HERMES_SESSION_KEY, else keryx)")
@@ -752,6 +752,7 @@ class Conversation:
             self.diagnose_barge_in(event, text, echo)
             self.interrupt("a new request")
         log(f"STT → speech_final: {text!r}", self)
+        self.app.touch()
         print(f"\n    you:   {text}\n", flush=True)
         self.exchanges += 1
         exchange = Exchange(self.exchanges)
@@ -914,19 +915,21 @@ class Assistant:
             return None, 0.0
 
     def hermes_session(self, conv=None):
-        """Continues the last session, or starts a new one when it has been idle longer than --session-timeout.
-        Decided when a conversation begins (and by say.sh outside one), never between the exchanges of one
-        conversation, so a follow-up always reaches the session of the request before it."""
+        """Continues the last session, or starts a new one when the last phrase is more than --session-timeout
+        ago. Decided when a conversation begins (and by say.sh outside one), never between the exchanges of one
+        conversation, so a follow-up always reaches the session of the request before it. The wake word is not a
+        phrase: one that nobody follows up, or that was noise, does not keep a session going."""
         idle = time.time() - self.last_active
         if self.session_id is None or idle > self.args.session_timeout:
             if self.session_id is not None:
-                log(f"Hermes session {self.session_id} idle for {idle / 60:.0f} min: starting a new one", conv)
+                log(f"Hermes session {self.session_id}: the last phrase was {idle / 60:.0f} min ago, starting a new "
+                    "one", conv)
             self.session_id = f"keryx-{time.strftime('%Y%m%d-%H%M%S')}"
             self.notes.clear()
-        self.touch()
         return self.session_id
 
     def touch(self):
+        """A phrase was heard or said: the session's idle time starts again from here."""
         self.last_active = time.time()
         try:
             path = state_file()
@@ -939,8 +942,7 @@ class Assistant:
         """say.sh: the session goes on, and Hermes hears about it with the next request."""
         if self.idle():
             self.hermes_session()
-        else:
-            self.touch()
+        self.touch()
         self.notes.append(f"[Keryx said aloud on its own: «{untagged(text)}»]")
 
     def end_conversation(self, now=False):
