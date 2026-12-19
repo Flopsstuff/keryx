@@ -97,6 +97,15 @@ def state_file():
     return state_home / "keryx" / "session.json"
 
 
+def history_file():
+    """Where the bridge keeps what was said in that session's conversations."""
+    return state_file().with_name("history.json")
+
+
+HISTORY_TURNS = 200  # phrases of a session that are kept
+HISTORY_TURN = 600  # chars of one phrase that are kept
+
+
 def config_path(value):
     """A path from a setting; a relative one is taken from the config file's directory."""
     path = pathlib.Path(value).expanduser()
@@ -405,6 +414,7 @@ class Conversation:
         self.mic = app.mic
         self.number = number
         self.start = start  # log lines inside the conversation count milliseconds from here
+        self.began = round(time.time())  # the same moment on the wall clock: what its phrases are kept under
         self.frame = frame  # microphone frame of the wake word
         self.state = "listening"
         self.sent = []  # 16 kHz chunks that went to speech-to-text, for --save
@@ -756,6 +766,7 @@ class Conversation:
         print(f"\n    you:   {text}\n", flush=True)
         self.exchanges += 1
         exchange = Exchange(self.exchanges)
+        exchange.turn = self.app.remember(self, "user", text)
         exchange.mark("speech_final")
         if self.exchanges == 1:
             exchange.marks.update(wake=self.start, stt_open=self.stt_open)
@@ -807,6 +818,7 @@ class Assistant:
         self.model = None
         # the Hermes session: Hermes keeps its history; we only remember which one and when it was last used
         self.session_id, self.last_active = self.load_session()
+        self.history = self.load_history()  # what was said in this session's conversations, for the live voice model
         self.notes = []  # what Hermes should know before the next request: interruptions, things said on our own
         self.tts = None
         self.tts_lock = asyncio.Lock()
@@ -907,6 +919,31 @@ class Assistant:
 
     # ------------------------------------------------------------ the Hermes session
 
+    def load_history(self):
+        try:
+            kept = json.loads(history_file().read_text())
+            return list(kept["turns"]) if kept.get("session") == self.session_id else []
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+
+    def save_history(self):
+        try:
+            path = history_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"session": self.session_id, "turns": self.history}, ensure_ascii=False))
+        except OSError as e:
+            log(f"cannot save the conversations to {history_file()}: {e}")
+
+    def remember(self, conv, who, text):
+        """Keeps a phrase of this session, the user's or Keryx's: live mode's voice model starts every conversation
+        with nothing, and gets the earlier ones of the session from here. Hermes has its own history. Returns the
+        turn, so that who said it can be filled in when voice ID knows."""
+        turn = {"at": round(time.time()), "conversation": getattr(conv, "began", None), "who": who, "name": None,
+                "text": " ".join(text.split())[:HISTORY_TURN]}
+        self.history = (self.history + [turn])[-HISTORY_TURNS:]
+        self.save_history()
+        return turn
+
     def load_session(self):
         try:
             state = json.loads(state_file().read_text())
@@ -926,6 +963,8 @@ class Assistant:
                     "one", conv)
             self.session_id = f"keryx-{time.strftime('%Y%m%d-%H%M%S')}"
             self.notes.clear()
+            self.history = []  # the voice model's memory lasts as long as Hermes' chat
+            self.save_history()
         return self.session_id
 
     def touch(self):
@@ -943,6 +982,7 @@ class Assistant:
         if self.idle():
             self.hermes_session()
         self.touch()
+        self.remember(None if self.idle() else self.conversation, "keryx", untagged(text))
         self.notes.append(f"[Keryx said aloud on its own: «{untagged(text)}»]")
 
     def end_conversation(self, now=False):
@@ -992,6 +1032,8 @@ class Assistant:
                 sentences += await self.say(tts, reply[len(spoken):], exchange, conv, sentences + 1)
                 spoken = reply
             print(f"\n    keryx: {reply.strip()}\n", flush=True)
+            if reply.strip():
+                self.remember(conv, "keryx", untagged(reply))
             if not reply.strip():
                 log("Hermes returned no text: nothing to say (run with -v to see the raw stream)", conv)
                 await self.stop_thinking(conv)
@@ -1010,6 +1052,7 @@ class Assistant:
             # Hermes keeps the whole answer in its session; tell it with the next request how much was heard
             if spoken.strip():
                 self.notes.append(f"[The user interrupted Keryx; only this much was said aloud: «{untagged(spoken)}»]")
+                self.remember(conv, "keryx", untagged(spoken) + " [interrupted here]")
             else:
                 self.notes.append("[The user interrupted before Keryx answered the previous request]")
             raise
@@ -1062,6 +1105,9 @@ class Assistant:
 
     async def hermes_stream(self, text, exchange, conv, voice=None, thinking=True, system=None):
         heard = await self.voice_tag(voice, conv)
+        if heard and getattr(exchange, "turn", None):
+            exchange.turn["name"] = heard.name  # who said the phrase that is kept for the live voice model
+            self.save_history()
         if self.args.echo:
             for word in f"Ты сказал: {text}".split(" "):
                 exchange.mark("first_token")

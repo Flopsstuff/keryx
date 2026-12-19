@@ -193,6 +193,12 @@ user stops. Hermes only does the work:
   comes from the wake phrase itself, the last second of the board's wake clip, so the model knows who called before
   the first utterance is over (an utterance's own voice ID is ready only after the answer to it has begun). The
   names then reach xAI, as they reach Hermes.
+- The model starts every conversation with nothing, so the bridge is its memory of the session: every phrase said
+  or heard, with who said it, is kept in `~/.local/state/keryx/history.json`, and the conversations before the
+  present one go into the prompt (the newest 6000 characters, each conversation under when it was). The model then
+  goes on from them and answers "what did you tell me about …?" itself. It lasts exactly as long as Hermes' chat:
+  when a wake word starts a new Hermes session (`KERYX_SESSION_TIMEOUT` without talk), the history starts empty
+  too. Phrases of the chained pipeline and of `say.sh` are kept as well.
 - The model's prompt lists the services connected to Hermes: the MCP servers switched on in its profile, each with
   a line on what it is for and the names of some of its tools. The model then knows a service when the user names
   it or asks for what it does ("check my notes", "turn the light off") and hands the request over, and can say what

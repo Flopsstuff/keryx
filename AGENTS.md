@@ -172,7 +172,9 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   board and, when the user cuts in, tells the model how much was heard (`conversation.item.truncate`). There is no
   echo filter here: xAI's voice detection hears the microphone as it is, so the XVF3800's echo cancellation is all
   that keeps Keryx from interrupting itself. A live session that cannot start falls back to the chained pipeline for
-  that wake word;
+  that wake word. xAI keeps nothing between conversations: the bridge keeps the session's phrases
+  (`Assistant.remember`, `~/.local/state/keryx/history.json`) and puts the earlier conversations into the
+  model's prompt; the history is cleared when the Hermes session changes, so both forget together;
 - the system prompt (`keryx_bridge/prompts/voice.md` unless `KERYX_SYSTEM_PROMPT[_PATH]`) ends with a "Device
   status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
   `set_volume.sh` / `say.sh` / `mute.sh` so Hermes on the same host can use them, and the date and time (last, so

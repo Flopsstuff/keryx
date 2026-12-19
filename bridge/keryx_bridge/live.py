@@ -61,6 +61,7 @@ TAIL_WAIT = 0.6  # s without more text after which the end of a sentence is said
 TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
 CONTEXT_TURNS, CONTEXT_CHARS = 6, 900  # how much of the spoken conversation goes to Hermes with a request
+HISTORY_CHARS = 6000  # how much of the session's earlier conversations goes into the model's prompt
 
 # in front of a request to Hermes that replaces the one it was working on; prompts/live-agent.md tells it that
 # bracketed lines come from the bridge
@@ -184,6 +185,32 @@ async def hermes_cli(args, *command):
         why = (err.decode(errors="replace").strip().splitlines() or ["no output"])[-1]
         raise RuntimeError(f"hermes {' '.join(command)}: {why[:300]}")
     return json.loads(text[start.start():])
+
+
+def earlier(history, now, but=None):
+    """The session's conversations before the one that began at `but`, for the model's prompt: oldest first, each
+    under when it was, each phrase with who said it. The model starts every conversation with nothing; this is its
+    memory of the session, as long as Hermes' own (--session-timeout). The newest HISTORY_CHARS of it."""
+    lines, conversation, speaker = [], object(), None
+    for turn in history:
+        if turn.get("conversation") == but:
+            continue
+        if turn.get("conversation") != conversation:
+            conversation, speaker = turn.get("conversation"), None
+            lines.append(f"--- {time.strftime('%H:%M', time.localtime(turn['at']))}, "
+                         f"{max(0, round((now - turn['at']) / 60))} min ago")
+        who = "Keryx"
+        if turn.get("who") == "user":
+            speaker = turn.get("name") or speaker  # voice ID may have missed a phrase: the one before it stands
+            who = "User" if not speaker else "A voice not recognised" if speaker == "unknown" else speaker
+        lines.append(f"{who}: {turn.get('text')}")
+    kept = []
+    for line in reversed(lines):
+        if sum(len(k) + 1 for k in kept) + len(line) > HISTORY_CHARS:
+            kept.append("(what was said before this is left out)")
+            break
+        kept.append(line)
+    return "\n".join(reversed(kept))
 
 
 class Services:
@@ -431,6 +458,9 @@ class LiveConversation(Conversation):
                        "live here")
         else:
             prompt += "\n- Voice recognition: off"
+        if past := earlier(self.app.history, time.time(), self.began):
+            prompt += "\n\nEarlier conversations, oldest first:\n" + past
+            log(f"live: {len(past)} chars of this session's earlier conversations go into the prompt", self)
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
@@ -927,7 +957,7 @@ class LiveConversation(Conversation):
             return None
         return sum(any(similar(w, said) for said in self.said) for w in heard) / len(heard)
 
-    def hear_voice(self, utterance, text):
+    def hear_voice(self, utterance, text, turn=None):
         """Voice ID of an utterance from its sound: a task that gives its Heard, or None without voice ID or the
         utterance's times. xAI counts them in ms of the audio it was sent; the end comes after the silence that ended
         the turn. The voice ID log, if on, gets the utterance with its text."""
@@ -940,7 +970,7 @@ class LiveConversation(Conversation):
                                 int(self.cursor0 + (end + VOICE_PAD) * rate))
         if len(pcm) < 0.3 * STT_RATE:
             return None
-        return self.voice_task(pcm.astype(np.float32) / 32768, start, end, text)
+        return self.voice_task(pcm.astype(np.float32) / 32768, start, end, text, turn)
 
     def hear_wake(self, pcm):
         """Voice ID of the wake phrase, from the end of the board's wake clip (16 kHz PCM16 that ends where the wake
@@ -953,7 +983,7 @@ class LiveConversation(Conversation):
         end = self.args.preroll  # where the wake word fired, on the clock of the audio xAI gets
         self.heard = self.voice_task(audio, end - WAKE_VOICE, end, None)
 
-    def voice_task(self, audio, start, end, text):
+    def voice_task(self, audio, start, end, text, turn=None):
         """Voice ID in a thread; its tag goes to the log and, when it is news, to the model. text None: the wake
         phrase."""
         voicelog = self.app.voicelog if text is not None else None
@@ -974,6 +1004,9 @@ class LiveConversation(Conversation):
                 return
             log(f"voice: {t.result().describe()}" + ("" if text is not None else ", the wake phrase"), self)
             self.tell_voice(t.result())
+            if turn is not None:  # the phrase as it is kept for later conversations
+                turn["name"] = t.result().name
+                self.app.save_history()
 
         task.add_done_callback(done)
         return task
@@ -1040,7 +1073,7 @@ class LiveConversation(Conversation):
         self.exchanges += 1
         self.app.touch()  # a phrase: the Hermes session's idle time counts from the last one
         self.turns.append(("User", text))
-        self.heard = self.hear_voice(utterance, text) or self.heard
+        self.heard = self.hear_voice(utterance, text, self.app.remember(self, "user", text)) or self.heard
         phrases = self.app.stop_phrases
         if phrases is not None and (phrase := phrases.match(text)):
             log(f"the stop phrase «{phrase}»", self)
@@ -1087,6 +1120,7 @@ class LiveConversation(Conversation):
         self.keryx_said(untagged(text))
         if text:
             self.turns.append(("Keryx", untagged(text)))
+            self.app.remember(self, "keryx", untagged(text))
             print(f"\n    keryx: {text}\n", flush=True)
 
     def on_item_done(self, event):
