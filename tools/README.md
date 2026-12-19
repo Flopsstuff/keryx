@@ -64,6 +64,36 @@ repository's `.env` works in a checkout) and its options (`--echo`, `--follow-up
 The board's microphone and speaker share one duplex stream: CoreAudio refuses a second stream on the same USB
 device. `--latency` sets the output buffering (60 ms; less makes holes whenever Python is busy).
 
+## `fake_board` — a board that is not there
+
+Speaks protocol v1 to a bridge and plays a scripted user, to try the bridge end to end without a board, a room or a
+voice: the user's lines come from xAI text-to-speech, and the "loudspeaker" only counts what it is given and answers
+`played` when it would have been heard. Made for [live mode](../bridge/README.md#live-mode), where everything that
+matters happens between the bridge and xAI.
+
+Run it with the bridge's Python, against a bridge on a spare port next to the one the real board talks to:
+
+```bash
+cd bridge && XDG_STATE_HOME=/tmp/keryx-test .venv/bin/python -m keryx_bridge.cli run --live --port 8799 \
+    --no-wakes --no-wake-check --no-voiceid          # the bridge under test, with a session state of its own
+bridge/.venv/bin/python tools/fake_board.py ws://127.0.0.1:8799/keryx
+```
+
+The script is three lines of the user's: at the wake word ("сделай потише": the volume tool), after the first thing
+Keryx says (a question for Hermes), and once Keryx has been quiet for four seconds after its second (a goodbye).
+Both logs together show what happened: the board's `play_start` / `play_stop` / `volume`, and the bridge's timing.
+
+| Option | What |
+|---|---|
+| `--say TEXT` (up to three) | the user's lines instead of the script's |
+| `--over 2` | say the second line 2 s into the first thing Keryx says: an interruption |
+| `--stop-after 5` | press the stop button 5 s after Keryx first starts to speak |
+| `--clip FILE.wav` or `--clip silence` | post it as the wake clip, for the wake check (run the bridge without `--no-wake-check`) |
+| `--echo -25` | mix the playback back into the microphone at that level, 100 ms late |
+
+The bridge under test talks to the real Hermes unless it runs with `--echo`: Hermes then gets a session of its own
+and may use its tools on the real speaker ("the conversation is over" makes it run `end.sh` there).
+
 ## `ota_push` — flash a build over Wi-Fi
 
 Serves `../firmware/keryx/build/keryx.bin` (or `--image`) over http from this machine and tells the board to fetch
