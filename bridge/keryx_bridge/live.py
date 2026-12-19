@@ -42,7 +42,7 @@ import aiohttp
 import numpy as np
 
 from .voice import (SENTENCE_END, STT_RATE, Conversation, Exchange, apply_gain, dbfs, log, similar, speakable,
-                    tags_closed, untagged, words)
+                    state_file, tags_closed, untagged, words)
 from .voiceid import PAD as VOICE_PAD
 
 UP_CHUNKS = 5  # of the microphone's 20 ms chunks per message to xAI: 100 ms, as xAI asks
@@ -54,6 +54,9 @@ MIC_STALL = 2.0  # s without microphone frames: the board has stopped streaming
 SETUP_WAIT = 5.0  # s xAI has to take the session's settings before the wake word gets the chained pipeline
 WAKE_VOICE = 1.0  # s of the wake clip's end that voice ID hears: the wake phrase without the room before it
 VOICE_NEWS = 0.15  # the model hears of the same speaker again when voice ID's confidence moved by this much
+SERVICES_WAIT = 90  # s Hermes' CLI gets for one answer: its MCP servers, or the tools of one of them
+SERVICE_TOOLS = 8  # names of a service's tools that go into the prompt
+SERVICE_CHARS = 240  # of a service's description
 TAIL_WAIT = 0.6  # s without more text after which the end of a sentence is said, though no next one has begun
 TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
@@ -145,6 +148,187 @@ async def grant(args):
         why = (err.decode(errors="replace").strip().splitlines() or ["no output"])[-1]
         raise RuntimeError(f"Hermes minted no client secret: {why[:300]}")
     return json.loads(lines[-1])
+
+
+DESCRIBE = """You are asked by the voice bridge of the home speaker, not by a person: nothing you answer is said aloud.
+Below are services connected to you (MCP servers), each with the tools it gives you. The speaker's voice model needs
+to know what each is for, so that it hands you the right requests. For every service write one line, exactly in the
+form `name: description`: what it is and what a person would ask it for, in English, at most 25 words, no markup.
+Go by the lists below and by what you already know of these services; do not call any tool. Write nothing else."""
+
+
+def config_stamp(args):
+    """Which Hermes config a collection of services belongs to: its home and the config's time of change."""
+    home = hermes_home(args)
+    try:
+        return [str(home), (home / "config.yaml").stat().st_mtime_ns]
+    except OSError:
+        return [str(home), None]
+
+
+async def hermes_cli(args, *command):
+    """The JSON a command of Hermes' own CLI prints, in the profile the speaker talks to. Seconds each."""
+    hermes = pathlib.Path(args.live_hermes).expanduser()
+    proc = await asyncio.create_subprocess_exec(
+        str(hermes / "venv" / "bin" / "hermes"), *command, cwd=str(hermes),
+        env={**os.environ, "HERMES_HOME": str(hermes_home(args))}, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), SERVICES_WAIT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise RuntimeError(f"hermes {' '.join(command)}: nothing within {SERVICES_WAIT} s") from None
+    text = out.decode(errors="replace")
+    start = re.search(r"^[\[{]", text, re.M)
+    if not start:
+        why = (err.decode(errors="replace").strip().splitlines() or ["no output"])[-1]
+        raise RuntimeError(f"hermes {' '.join(command)}: {why[:300]}")
+    return json.loads(text[start.start():])
+
+
+class Services:
+    """What is connected to Hermes, for the model's prompt: the MCP servers switched on in its profile, each with a
+    line on what it is for and the names of some of its tools. The model then knows a service when the user names
+    it or asks for what it does, and that it is the agent's to work.
+
+    Collecting takes Hermes' CLI seconds per server and one request to Hermes, so it is done once and kept in a
+    file beside the session file (services.json): `hermes mcp list` for what is on, `hermes mcp get --probe` for a
+    server's tools, and Hermes itself for the one line on each. A conversation only reads what is in memory. The
+    collection runs again, in the background, when the profile's config.yaml has changed, and then asks only the
+    servers that are new or changed (or that did not answer last time, when the bridge starts); `keryx-bridge
+    services --refresh` asks them all. A description changed by hand in the file is kept as long as the server's
+    entry in Hermes is the same; an empty one is asked for again."""
+
+    def __init__(self):
+        self.servers = None  # as in the file; None: not read yet
+        self.stamp = None  # config_stamp() of the collection
+        self.task = None
+
+    @staticmethod
+    def path():
+        return state_file().with_name("services.json")
+
+    def read(self):
+        try:
+            kept = json.loads(self.path().read_text())
+            self.servers, self.stamp = [dict(s) for s in kept["servers"]], kept.get("config")
+        except (OSError, ValueError, KeyError, TypeError):
+            self.servers, self.stamp = [], None
+
+    def lines(self, app, start=False):
+        """The prompt's lines, one per service that is on. Never waits: a collection that is due starts in the
+        background, and its result is for the conversations after it."""
+        if self.servers is None:
+            self.read()
+        due = self.stamp != config_stamp(app.args) or \
+            (start and any(s.get("enabled") and s.get("error") for s in self.servers))
+        if due and (self.task is None or self.task.done()):
+            self.task = asyncio.create_task(self.collect(app))
+        return [self.line(s) for s in self.servers if s.get("enabled")]
+
+    @staticmethod
+    def line(server):
+        names = [name for name, _ in server.get("tools") or []]
+        tools = ", ".join(names[:SERVICE_TOOLS]) + (f" and {len(names) - SERVICE_TOOLS} more"
+                                                    if len(names) > SERVICE_TOOLS else "")
+        said = " ".join(str(server.get("description") or "").split())[:SERVICE_CHARS]
+        return f"{server['name']}: " + " ".join(part for part in (
+            said + ("" if not said or said[-1] in ".!?" else "."), f"Tools: {tools}." if tools else "") if part)
+
+    async def collect(self, app, again=False):
+        """again: ask every server that is on, not only the new, the changed and the ones that did not answer."""
+        t0, args = time.monotonic(), app.args
+        stamp = config_stamp(args)
+        if self.servers is None:
+            self.read()
+        try:
+            listed = await hermes_cli(args, "mcp", "list", "--json")
+        except (OSError, ValueError, RuntimeError) as e:
+            log(f"live: Hermes' MCP servers cannot be listed, the services stay as they were: {e!r}")
+            self.stamp = stamp  # not tried again until the config changes or the bridge restarts
+            return
+        old = {s.get("name"): s for s in self.servers}
+        servers = []
+        for row in listed if isinstance(listed, list) else []:
+            if not isinstance(row, dict) or not row.get("name"):
+                continue
+            key = f"{row.get('transport')} {row.get('target')}"
+            was = old.get(str(row["name"]), {})
+            was = was if was.get("key") == key else {}
+            servers.append({"name": str(row["name"]), "enabled": bool(row.get("enabled")), "key": key,
+                            "description": was.get("description") or "", "tools": was.get("tools") or [],
+                            "error": was.get("error"), "collected": was.get("collected")})
+        asked = [s for s in servers if s["enabled"] and (again or not s["collected"] or s["error"])]
+        await asyncio.gather(*(self.probe(args, s) for s in asked))
+        nameless = [s for s in servers if s["enabled"] and s["tools"] and not s["description"]]
+        if nameless:
+            await self.describe(app, nameless)
+        self.servers, self.stamp = servers, stamp
+        try:
+            path = self.path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".json.new")
+            temporary.write_text(json.dumps({"config": stamp, "servers": servers}, ensure_ascii=False, indent=1))
+            temporary.replace(path)
+        except OSError as e:
+            log(f"live: cannot keep the services in {self.path()}: {e}")
+        on = [s for s in servers if s["enabled"]]
+        log(f"live: services for the model's prompt, in {self.path()}: "
+            + (", ".join(s["name"] + (f" ({len(s['tools'])} tools)" if not s["error"] else " (no answer)")
+                         for s in on) or "none")
+            + (f"; off: {', '.join(s['name'] for s in servers if not s['enabled'])}" if len(on) < len(servers) else "")
+            + f"; asked {len(asked)} of them, {time.monotonic() - t0:.0f} s")
+
+    @staticmethod
+    async def probe(args, server):
+        try:
+            got = await hermes_cli(args, "mcp", "get", server["name"], "--json", "--probe")
+            probe = got.get("probe") if isinstance(got, dict) else None
+            if not probe or not probe.get("ok"):
+                raise RuntimeError(str((probe or {}).get("error") or "no answer")[:200])
+            server["tools"] = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
+            server["error"] = None
+        except (OSError, ValueError, RuntimeError) as e:
+            server["error"] = str(e)[:200]  # what it gave before stays
+            log(f"live: the MCP server {server['name']} did not give its tools: {server['error']}")
+        server["collected"] = time.strftime("%Y-%m-%d %H:%M")
+
+    @staticmethod
+    async def describe(app, servers):
+        """One line on each of `servers` from Hermes, in a session of its own. Without Hermes they stay empty and
+        are asked for at the next collection."""
+        if app.hermes is None or not app.model:
+            return
+        listing = "\n\n".join(f"{s['name']} ({len(s['tools'])} tools): "
+                              + "; ".join(f"{name} ({about})" if about else name for name, about in s["tools"][:40])
+                              for s in servers)
+        body = {"model": app.model, "stream": True,
+                "messages": [{"role": "system", "content": DESCRIBE}, {"role": "user", "content": listing}]}
+        headers = {**app.hermes, "X-Hermes-Session-Id": time.strftime("keryx-services-%Y%m%d-%H%M%S"),
+                   "X-Hermes-Session-Key": app.args.session_key}
+        text = ""
+        try:
+            timeout = aiohttp.ClientTimeout(total=180, sock_connect=10)
+            async with app.session.post(f"{app.args.hermes}/chat/completions", json=body, headers=headers,
+                                        timeout=timeout) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status} {(await resp.text())[:200]}")
+                async for raw in resp.content:
+                    line = raw.decode(errors="replace").strip()
+                    if line.startswith("data:") and line[5:].strip().startswith("{"):
+                        choices = json.loads(line[5:]).get("choices") or [{}]
+                        text += (choices[0].get("delta") or {}).get("content") or ""
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as e:
+            log(f"live: Hermes did not describe its services, they go by their tools: {e!r}")
+            return
+        wanted = {s["name"].lower(): s for s in servers}
+        for line in text.splitlines():
+            match = re.match(r"[\s\-*`]*([\w.\-]+)[`*]*\s*:\s*(.+)", line)
+            if match and match[1].lower() in wanted:
+                wanted[match[1].lower()]["description"] = match[2].strip(" `*")[:SERVICE_CHARS]
+
+
+services = Services()
 
 
 class LiveConversation(Conversation):
@@ -240,6 +424,8 @@ class LiveConversation(Conversation):
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
             prompt += f"\n- Volume now: {board.volume} of 100"
+        if lines := services.lines(self.app):
+            prompt += "\n- Services connected to the agent:" + "".join(f"\n  - {line}" for line in lines)
         if self.app.voiceid:
             prompt += (f"\n- Voice recognition: on; it knows {', '.join(self.app.voiceid.names[:-1])}, the people who "
                        "live here")

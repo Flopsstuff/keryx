@@ -100,6 +100,7 @@ or a firewall shows up right there.
 |---|---|
 | `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. At boot it waits for Hermes to answer (the service starts before Wi-Fi and Hermes are up); a wrong key or URL still stops it |
 | `keryx-bridge check` | settings, the system prompt, voice ID, Hermes and xAI, without a board |
+| `keryx-bridge services [--refresh]` | live mode: the services the voice model is told Hermes has, collected into a file once |
 | `keryx-bridge pair` | configure the board on USB, see above |
 | `keryx-bridge status` | what the running bridge knows: board connected, firmware, volume |
 | `keryx-bridge volume 60` / `+10` / `-10` | the board's volume, 0–100 (100 is 0 dB, 0.5 dB a step) |
@@ -184,6 +185,16 @@ user stops. Hermes only does the work:
   comes from the wake phrase itself, the last second of the board's wake clip, so the model knows who called before
   the first utterance is over (an utterance's own voice ID is ready only after the answer to it has begun). The
   names then reach xAI, as they reach Hermes.
+- The model's prompt lists the services connected to Hermes: the MCP servers switched on in its profile, each with
+  a line on what it is for and the names of some of its tools. The model then knows a service when the user names
+  it or asks for what it does ("check my notes", "turn the light off") and hands the request over, and can say what
+  it is connected to. Nothing is asked when a conversation starts: the list is collected once into
+  `~/.local/state/keryx/services.json` and read from there. Collecting uses Hermes' own CLI (`hermes mcp list`,
+  `hermes mcp get --probe`, seconds per server) and one request to Hermes, in a session of its own, for the line on
+  each. It runs again in the background when the profile's `config.yaml` has changed, and then asks only the
+  servers that are new or changed; the conversation that noticed the change still has the old list.
+  `keryx-bridge services` prints what the prompt gets, `keryx-bridge services --refresh` asks every server anew. A
+  description can be changed by hand in the file; it is kept while the server's entry in Hermes stays the same.
 - Hermes' answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
   model's voice, speech tags included. While Hermes works the board plays its thinking loop and the model goes on
   talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.

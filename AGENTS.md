@@ -162,7 +162,11 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   subscription Hermes is signed in with (Hermes' own Python mints the client secret; the bridge never touches
   Hermes' `auth.json`). The model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` /
   `cancel_hermes` (Hermes then gets `prompts/live-agent.md`, not `voice.md`), and works the speaker itself, at once:
-  volume, mute, a false wake, the end of the conversation. Hermes' answer is spoken word for word, sentence by
+  volume, mute, a false wake, the end of the conversation. Its prompt (`prompts/live.md`) ends with parameters the
+  bridge fills in: the time, the volume, whom voice ID knows, and the services connected to Hermes (its MCP
+  servers that are on, each with a line on what it is for; collected once through Hermes' CLI and Hermes itself
+  into `~/.local/state/keryx/services.json`, again only when the profile's config changes, never when a
+  conversation starts: `keryx-bridge services`). Hermes' answer is spoken word for word, sentence by
   sentence, as `force_message`s. xAI sends speech many times faster than it is spoken, so the bridge paces it to the
   board and, when the user cuts in, tells the model how much was heard (`conversation.item.truncate`). There is no
   echo filter here: xAI's voice detection hears the microphone as it is, so the XVF3800's echo cancellation is all
