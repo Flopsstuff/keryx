@@ -291,11 +291,14 @@ class LiveConversation(Conversation):
                 await self.close()
 
     async def close(self):
-        if self.working:
-            self.drop_task("the conversation is over")
-            self.app.notes.append("[The conversation ended before you answered the previous request]")
-        if self.playing():
-            self.speaker.clear()
+        # a conversation that ends in the middle of things (the stop button, a mute, the board gone, end --now)
+        working, unheard = self.working, self.cut_short()
+        self.drop_task("the conversation is over")
+        if unheard:
+            self.note("[The conversation ended while your previous answer was being spoken; the user may not have "
+                      "heard all of it]")
+        elif working:
+            self.note("[The conversation ended before you answered the previous request]")
         self.summary()
         if self.thinking and not self.ending:
             await self.app.board.sound("stop", self)
@@ -407,15 +410,23 @@ class LiveConversation(Conversation):
         self.items.clear()
         return cut
 
+    def cut_short(self):
+        """Stops what Keryx is saying (`cut`); whether words of Hermes' were being said, or still to be said."""
+        hermes = bool(self.forced) or (self.relaying and self.response is not None)
+        return any(item in self.relayed for item in self.cut()) or hermes
+
+    def note(self, text):
+        """What Hermes should know with its next request: it keeps its whole answers, heard or not."""
+        log(f"note for Hermes: {text}", self)
+        self.app.notes.append(text)
+
     def barge_in(self):
         """The user cut in on what Keryx was saying. When that was Hermes' answer, the rest of it is not said, the
         request is dropped if Hermes is still at it, and Hermes hears about it with the next request."""
-        hermes = bool(self.forced) or (self.relaying and self.response is not None)
-        hermes |= any(item in self.relayed for item in self.cut())
-        if hermes:
+        if self.cut_short():
             self.drop_task("the user cut in on Hermes' answer")
-            self.app.notes.append("[The user interrupted Keryx while your previous answer was being spoken; they may "
-                                  "not have heard all of it]")
+            self.note("[The user interrupted Keryx while your previous answer was being spoken; they may not have "
+                      "heard all of it]")
 
     async def listen(self, ws):
         while True:
@@ -535,7 +546,7 @@ class LiveConversation(Conversation):
             output = {"status": "steered"}
         elif name == "cancel_hermes":
             if self.working:
-                self.app.notes.append("[The user cancelled the previous request while you were working on it]")
+                self.note("[The user cancelled the previous request while you were working on it]")
             self.drop_task("the user cancelled it")
             output = {"status": "cancelled"}
         elif name == "end_conversation":
@@ -753,7 +764,7 @@ class LiveConversation(Conversation):
             self.drop_task("the stop phrase")
             self.cut()
             self.post({"type": "response.cancel"})
-            self.app.notes.append(f"[The user ended the conversation by saying «{text}»]")
+            self.note(f"[The user ended the conversation by saying «{text}»]")
             self.end(f"stop phrase «{phrase}»")
 
     def on_response_created(self, event):
