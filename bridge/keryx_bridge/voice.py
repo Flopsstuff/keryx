@@ -202,7 +202,7 @@ STOP_WORDS = {"стоп", "хватит", "подожди", "стой", "пог�
 
 GREETINGS = {"хей", "хэй", "эй", "ей", "ай", "hey", "hi", "hej", "ok", "окей"}
 LATIN = dict(zip("абвгдежзийклмнопрстуфхцчшщыэюя", "abvgdezziiklmnoprstufhccssyeua"))
-KERYX = re.compile(r"[kc][eiy]r[eiy]?[kxc]+s?")  # Keryx, Kerix, Kirex, Керикс, Кирекс…
+KERYX = re.compile(r"[kc][eiy]r+[eiy]?[kxc]+s?")  # Keryx, Kerix, Kirex, Керикс, Кирекс, Керрикс…
 
 
 class StopPhrases:

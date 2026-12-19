@@ -135,7 +135,7 @@ control (`hello`/`ready`, `wake`, `listen_stop`, `play_start`/`play_end`/`play_s
 Beside it, at every detection the board POSTs the last 3 s the wake word heard (R) to `/keryx/wake-clip`, which the
 bridge keeps in its wake log (`keryx_bridge/wakelog.py`, `~/.local/share/keryx/wakes`) for training the wake word, and
 has xAI transcribe with the wake phrase as key terms (`keryx_bridge/wakecheck.py`, `KERYX_WAKE_CHECK`): without
-Keryx in the transcript the conversation that wake started ends as a false wake (room noise). The
+Keryx or its "hey" in the transcript the conversation that wake started ends as a false wake (room noise). The
 board keeps Wi-Fi power save off from `wake` or `play_start` until 5 s after the stream and playback end; when idle it
 sleeps (DTIM 3), so the first message to an idle board can take up to ~300 ms.
 
