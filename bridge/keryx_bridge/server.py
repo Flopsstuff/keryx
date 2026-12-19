@@ -66,7 +66,7 @@ import numpy as np
 from aiohttp import web
 
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, speakable, untagged
-from .wakecheck import DEFAULT_KEYTERMS, says_keryx, transcribe
+from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
 
 KEEP_S = 120  # seconds of the board's microphone kept for STT
@@ -148,6 +148,9 @@ class Link:
         self.mute_changed = asyncio.Event()
         self.console_waiting = {}  # id -> future of the board's output
         self.console_id = 0
+        # what the bridge can do besides: the live voice model's own controls (live.py), set by the Bridge
+        self.mute_for = None  # async (value, seconds or None) -> the state the board reports
+        self.label_wake = None  # async (label) -> the wake it labelled, or None
 
     async def send(self, message, conversation=None):
         if self.ws is None or self.ws.closed:
@@ -320,8 +323,12 @@ class Bridge:
         self.saved_log_task = None  # a reference, so that the task is not collected while it runs
         self.wakelog = WakeLog(args.wakes) if args.wakes else None
         log(f"wake log: {self.wakelog.folder if self.wakelog else 'off'}")
+        self.link.mute_for = self.mute
+        if self.wakelog is not None:
+            self.link.label_wake = lambda label: asyncio.to_thread(self.wakelog.label, label, None)
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
         self.wake_checks = set()  # running checks, so that the tasks are not collected
+        self.wake_at = None  # (when, microphone frame) of the latest wake message: where its clip ends
         log(f"wake check: {'on, key terms ' + ', '.join(self.keyterms) if args.wake_check else 'off'}")
 
     def status(self):
@@ -432,19 +439,24 @@ class Bridge:
                                      status=400)
         if self.link.ws is None:
             return web.json_response({"error": "no board connected"}, status=503)
+        muted = await self.mute(body["value"], body.get("for"))
+        if muted is None:
+            return web.json_response({"error": "the board did not answer (firmware without mute?)"}, status=504)
+        return web.json_response({"muted": muted, "muted_until": self.link.muted_until})
+
+    async def mute(self, value, seconds=None):
+        """Mutes or unmutes the microphone, for `seconds` when given (the bridge's timer); the state the board
+        reports back, or None when it does not answer."""
         if self.unmute_task is not None:
             self.unmute_task.cancel()
             self.unmute_task, self.link.muted_until = None, None
-        muted = await self.link.set_mute(body["value"])
-        if muted is None:
-            return web.json_response({"error": "the board did not answer (firmware without mute?)"}, status=504)
-        seconds = body.get("for")
-        if muted and isinstance(seconds, (int, float)) and seconds > 0:
+        muted = await self.link.set_mute(value)
+        if muted and isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
             self.link.muted_until = time.time() + seconds
             self.unmute_task = asyncio.create_task(self.unmute_after(seconds))
             log(f"microphone muted for {seconds:.0f} s, until "
                 f"{time.strftime('%H:%M:%S', time.localtime(self.link.muted_until))}")
-        return web.json_response({"muted": muted, "muted_until": self.link.muted_until})
+        return muted
 
     async def unmute_after(self, seconds):
         await asyncio.sleep(seconds)
@@ -512,43 +524,66 @@ class Bridge:
         wake_id = await asyncio.to_thread(self.wakelog.save, pcm, score) if self.wakelog is not None else None
         log(f"board → wake clip {wake_id or '(not kept)'}, score {score}, {len(pcm) / 2 / STT_RATE:.1f} s",
             None if self.assistant.idle() else self.assistant.conversation)
+        # the conversation this wake started, fixed now: the running one if it began within 3 s; with none
+        # running, the clip came before its wake message, and its conversation is the next one to start
+        conv = None if self.assistant.idle() else self.assistant.conversation
+        target = conv if conv is not None and received - conv.start < 3 else None
+        following = self.assistant.conversations + 1 if conv is None else None
+        if self.assistant.voiceid:
+            self.spawn(self.voice_wake(pcm, received, target, following))
         if self.args.wake_check:
-            # the conversation this wake started, fixed now: the running one if it began within 3 s; with none
-            # running, the clip came before its wake message, and its conversation is the next one to start
-            conv = None if self.assistant.idle() else self.assistant.conversation
-            target = conv if conv is not None and received - conv.start < 3 else None
-            following = self.assistant.conversations + 1 if conv is None else None
-            task = asyncio.create_task(self.check_wake(pcm, wake_id, received, target, following))
-            self.wake_checks.add(task)
-            task.add_done_callback(self.wake_checks.discard)
+            self.spawn(self.check_wake(pcm, wake_id, received, target, following))
         return web.json_response({"id": wake_id})
 
+    def spawn(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.wake_checks.add(task)
+        task.add_done_callback(self.wake_checks.discard)
+
+    def wake_conversation(self, received, target, following):
+        """The conversation started by the wake whose clip came at `received`: target, or else the one numbered
+        `following` if it began within 3 s of the clip."""
+        if target is not None or following is None:
+            return target
+        latest = self.assistant.conversation
+        if latest is not None and latest.number == following and abs(latest.start - received) < 3:
+            return latest
+        return None
+
+    async def voice_wake(self, pcm, received, target, following):
+        """Gives the wake clip to the conversation its wake started, when that one wants it (live mode: voice ID of
+        the wake phrase). The clip can be here before the wake message: its conversation gets a second to start."""
+        for _ in range(50):
+            conv = self.wake_conversation(received, target, following)
+            if conv is not None:
+                if hasattr(conv, "hear_wake") and conv.state != "over":
+                    conv.hear_wake(pcm)
+                return
+            await asyncio.sleep(0.02)
+
     async def check_wake(self, pcm, wake_id, received, target, following):
-        """The second opinion (wakecheck.py): xAI transcribes the clip; without Keryx in it, the conversation this
-        wake started (target, or else the one numbered `following` if it began within 3 s of the clip) ends as on a
-        stop phrase. Never another one, and any failure leaves the conversation alone."""
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(STT_RATE)
-            w.writeframes(pcm)
+        """The second opinion (wakecheck.py): xAI transcribes the clip twice, as it is and with the microphone's
+        moment after it, where the end of "Keryx" is. With the wake phrase in neither, the conversation this wake
+        started (target, or else the one numbered `following` if it began within 3 s of the clip) ends as on a stop
+        phrase. Never another one, and any failure leaves the conversation alone."""
         t0 = time.monotonic()
-        try:
-            text = await transcribe(self.assistant.session, self.assistant.xai, buf.getvalue(), self.keyterms,
-                                    self.args.wake_check_timeout)
-        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as e:
-            log(f"wake check: no transcript ({e!r}), the wake stands")
+        alone = asyncio.create_task(self.wake_transcript(pcm))
+        tail = await self.wake_tail(received)
+        asked = [await alone] + ([await self.wake_transcript(pcm + tail)] if tail else [])
+        texts = [text for text in asked if text is not None]
+        # one of the two is enough: xAI loses the cut-off name in one, and the wake phrase behind speech in the other
+        heard, text = next(((why, text) for text in texts if (why := stands(text))), (None, texts[-1] if texts else ""))
+        if heard is None and len(texts) < len(asked):
+            # each of the two finds what the other loses: with one missing there is not enough to end a conversation
+            if texts:
+                log(f"wake check: xAI heard {texts[0]!r} and one transcript did not come: the wake stands")
             return
-        heard = says_keryx(text)
-        conv = target
-        if conv is None and following is not None:
-            latest = self.assistant.conversation
-            if latest is not None and latest.number == following and abs(latest.start - received) < 3:
-                conv = latest
+        conv = self.wake_conversation(received, target, following)
         ours = conv is not None and conv.state != "over" and not getattr(conv, "wake_checked", False)
-        log(f"wake check: xAI heard {text!r} in {(time.monotonic() - t0) * 1000:.0f} ms: "
-            f"{'the wake phrase' if heard else 'no wake phrase, a false wake'}", conv if ours else None)
+        both = f"{texts[0]!r} in the clip" + (f" and {texts[1]!r} with the {len(tail) / 2 / STT_RATE:.1f} s after it"
+                                               if len(texts) > 1 else "")
+        log(f"wake check: xAI heard {both}, in {(time.monotonic() - t0) * 1000:.0f} ms: "
+            f"{heard or 'no wake phrase, a false wake'}", conv if ours else None)
         if wake_id is not None:
             try:
                 await asyncio.to_thread(self.wakelog.annotate, wake_id, stt=text, guess="true" if heard else "false")
@@ -558,6 +593,33 @@ class Bridge:
             conv.wake_checked = True
             if not heard:
                 conv.end(f"false wake: xAI heard {text!r} in its clip")
+
+    async def wake_transcript(self, pcm):
+        """xAI's transcript of a wake clip, or None when it does not come: then the wake stands."""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(STT_RATE)
+            w.writeframes(pcm)
+        try:
+            return await transcribe(self.assistant.session, self.assistant.xai, buf.getvalue(), self.keyterms,
+                                    self.args.wake_check_timeout)
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as e:
+            log(f"wake check: no transcript ({e!r}), the wake stands")
+            return None
+
+    async def wake_tail(self, received):
+        """The microphone's TAIL seconds right after the wake whose clip came at `received`: the clip ends when the
+        wake word fires, before the end of "Keryx". Empty when that wake's message or its audio does not come within
+        half a second (the clip can be here first)."""
+        want = int(TAIL * self.mic.rate)
+        for _ in range(25):
+            at = self.wake_at
+            if at is not None and abs(at[0] - received) < 3 and self.mic.frames >= at[1] + want:
+                return self.mic.slice(at[1], at[1] + want).tobytes()
+            await asyncio.sleep(0.02)
+        return b""
 
     async def http_wakes(self, request):
         """GET ?count=N: the latest wakes in the wake log, newest first."""
@@ -700,7 +762,9 @@ class Bridge:
             preroll = int(message.get("preroll_ms", 0))
             log(f"board → wake score {message.get('score')}, preroll {preroll} ms", conv)
             # the preroll frames follow this message: the wake itself is where they end
-            self.assistant.on_wake(message.get("score", "?"), self.mic.frames + preroll * self.mic.rate // 1000)
+            frame = self.mic.frames + preroll * self.mic.rate // 1000
+            self.wake_at = (time.monotonic(), frame)
+            self.assistant.on_wake(message.get("score", "?"), frame)
         elif kind == "played":
             log("board → played", conv)
             self.speaker.on_played()

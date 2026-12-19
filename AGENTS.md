@@ -135,7 +135,7 @@ control (`hello`/`ready`, `wake`, `listen_stop`, `play_start`/`play_end`/`play_s
 Beside it, at every detection the board POSTs the last 3 s the wake word heard (R) to `/keryx/wake-clip`, which the
 bridge keeps in its wake log (`keryx_bridge/wakelog.py`, `~/.local/share/keryx/wakes`) for training the wake word, and
 has xAI transcribe with the wake phrase as key terms (`keryx_bridge/wakecheck.py`, `KERYX_WAKE_CHECK`): without
-Keryx in the transcript the conversation that wake started ends as a false wake (room noise). The
+Keryx or its "hey" in the transcript the conversation that wake started ends as a false wake (room noise). The
 board keeps Wi-Fi power save off from `wake` or `play_start` until 5 s after the stream and playback end; when idle it
 sleeps (DTIM 3), so the first message to an idle board can take up to ~300 ms.
 
@@ -157,11 +157,29 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   pass them through, and the echo filter and notes see the text without them (`untagged()`);
 - the echo filter matches STT word timestamps against the intervals the speaker was playing (in microphone
   frames) and fuzzy-matches the words against what Keryx said;
+- live mode (`--live`, `KERYX_LIVE`, `keryx_bridge/live.py`): a `LiveConversation` takes `Conversation`'s place and
+  gives the whole conversation to xAI's realtime voice model over one WebSocket, full duplex, on the xAI
+  subscription Hermes is signed in with (Hermes' own Python mints the client secret; the bridge never touches
+  Hermes' `auth.json`). The model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` /
+  `cancel_hermes` (Hermes then gets `prompts/live-agent.md`, not `voice.md`), and works the speaker itself, at once:
+  volume, mute, a false wake, the end of the conversation. Its prompt (`prompts/live.md`) ends with parameters the
+  bridge fills in: the time, the volume, whom voice ID knows, and the services connected to Hermes (its MCP
+  servers that are on, each with a line on what it is for; collected once through Hermes' CLI and Hermes itself
+  into `~/.local/state/keryx/services.json`, again only when the profile's config changes, never when a
+  conversation starts: `keryx-bridge services`). Hermes' answer is spoken word for word, sentence by
+  sentence, as `force_message`s. xAI sends speech many times faster than it is spoken, so the bridge paces it to the
+  board and, when the user cuts in, tells the model how much was heard (`conversation.item.truncate`). There is no
+  echo filter here: xAI's voice detection hears the microphone as it is, so the XVF3800's echo cancellation is all
+  that keeps Keryx from interrupting itself. A live session that cannot start falls back to the chained pipeline for
+  that wake word;
 - the system prompt (`keryx_bridge/prompts/voice.md` unless `KERYX_SYSTEM_PROMPT[_PATH]`) ends with a "Device
-  status" section the bridge fills per request: board volume, where the bridge's code/config/service are, and
-  `set_volume.sh` / `say.sh` / `mute.sh` so Hermes on the same host can use them;
+  status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
+  `set_volume.sh` / `say.sh` / `mute.sh` so Hermes on the same host can use them, and the date and time (last, so
+  that the rest stays the same between requests);
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
-  in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. The
+  in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. In
+  live mode the realtime model is told too, with the same tag as a line of the conversation: first from the wake
+  phrase at the end of the wake clip, then whenever an utterance changes it. The
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
   code, docs or the prompt;
