@@ -39,11 +39,11 @@ import traceback
 import aiohttp
 import numpy as np
 
-from .voice import (SENTENCE_END, Conversation, Exchange, apply_gain, dbfs, log, similar, speakable, tags_closed,
-                    untagged, words)
+from .voice import (SENTENCE_END, STT_RATE, Conversation, Exchange, apply_gain, dbfs, log, similar, speakable,
+                    tags_closed, untagged, words)
 from .voiceid import PAD as VOICE_PAD
 
-UP_CHUNK = 1600  # microphone frames per message to xAI: 100 ms, as xAI asks
+UP_CHUNKS = 5  # of the microphone's 20 ms chunks per message to xAI: 100 ms, as xAI asks
 PIECE = 0.1  # s of the answer per message to the board
 LEAD = 0.6  # s of the answer kept ahead on the board: xAI sends speech many times faster than it is spoken
 ANSWER_WAIT = 1.5  # s after the user stops that the model's own answer goes first, before anything we want said
@@ -240,7 +240,8 @@ class LiveConversation(Conversation):
             "voice": voice,
             "instructions": prompt,
             "turn_detection": detection,
-            "audio": {"input": {"format": {"type": "audio/pcm", "rate": self.mic.rate},
+            # the microphone's reader gives 16 kHz whatever its own frame clock is (48 kHz on the USB card)
+            "audio": {"input": {"format": {"type": "audio/pcm", "rate": STT_RATE},
                                 "transcription": {"model": "grok-transcribe"}},
                       "output": {"format": {"type": "audio/pcm", "rate": self.speaker.rate}}},
             "tools": tools,
@@ -327,26 +328,27 @@ class LiveConversation(Conversation):
         cursor = max(cursor, mic.oldest())
         self.cursor0 = cursor
         duck = 10 ** (self.args.live_duck / 20) if self.args.live_duck else 1.0
+        step = mic.chunk * UP_CHUNKS  # in the microphone's frames; what the reader makes of them is 16 kHz PCM
         sent, window = 0, []
         while True:
-            n = (mic.frames - cursor) // UP_CHUNK * UP_CHUNK
+            n = (mic.frames - cursor) // step * step
             if n == 0:
                 await asyncio.sleep(0.01)
                 continue
             self.mic_at = time.monotonic()
-            for start in range(cursor, cursor + n, UP_CHUNK):
-                pcm = read(start, start + UP_CHUNK).tobytes()
+            for start in range(cursor, cursor + n, step):
+                pcm = read(start, start + step).tobytes()
                 if duck != 1.0 and self.playing():
                     pcm = apply_gain(pcm, duck)
                 self.sent.append(pcm)
                 await ws.send_str(json.dumps({"type": "input_audio_buffer.append",
                                               "audio": base64.b64encode(pcm).decode("ascii")}))
-                sent += UP_CHUNK
+                sent += len(pcm) // 2
                 window.append(pcm)
             cursor += n
-            if len(window) * UP_CHUNK >= mic.rate * self.args.meter:
+            if sum(len(pcm) for pcm in window) // 2 >= STT_RATE * self.args.meter:
                 level = dbfs(np.frombuffer(b"".join(window), np.int16))
-                log(f"xAI ← {sent / mic.rate:5.1f} s sent, last {self.args.meter:g} s {level:.0f} dBFS "
+                log(f"xAI ← {sent / STT_RATE:5.1f} s sent, last {self.args.meter:g} s {level:.0f} dBFS "
                     f"({'Keryx talking' if self.playing() else 'quiet'})", self)
                 window = []
 
@@ -685,7 +687,7 @@ class LiveConversation(Conversation):
         end = max(start, utterance["end"] / 1000 - self.args.live_silence / 1000)
         pcm = self.mic.reader()(int(self.cursor0 + (start - VOICE_PAD) * rate),
                                 int(self.cursor0 + (end + VOICE_PAD) * rate))
-        if len(pcm) < 0.3 * rate:
+        if len(pcm) < 0.3 * STT_RATE:
             return None
         audio = pcm.astype(np.float32) / 32768
         voicelog = self.app.voicelog
@@ -847,7 +849,7 @@ class LiveConversation(Conversation):
         heard = list(self.utterances.values())
         over = [u for u in heard if u["over"]]
         echo = [u for u in over if not u["text"] or (u.get("echo") or 0) >= 0.6]
-        seconds = len(self.sent) * UP_CHUNK / self.mic.rate
+        seconds = sum(len(pcm) for pcm in self.sent) / 2 / STT_RATE
         log(f"=== conversation {self.number} over: {self.asked} requests to Hermes; xAI heard speech {len(heard)} "
             f"times, {len(over)} of them over Keryx, {len(echo)} of those look like its own echo (no words, or "
             f"mostly Keryx's own); {seconds:.1f} s of audio to xAI; say \"Hey Keryx\" to start another", self)
