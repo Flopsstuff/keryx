@@ -89,6 +89,8 @@ Both logs together show what happened: the board's `play_start` / `play_stop` / 
 | `--over 2` | say the second line 2 s into the first thing Keryx says: an interruption |
 | `--stop-after 5` | press the stop button 5 s after Keryx first starts to speak |
 | `--clip FILE.wav` or `--clip silence` | post it as the wake clip, for the wake check (run the bridge without `--no-wake-check`) |
+| `--level -40` | how loud the user talks, dBFS over each line (the real board: about −33 for ordinary speech) |
+| `--noise -62` | white noise in the microphone, dBFS: the room |
 | `--echo -25` | mix the playback back into the microphone at that level, 100 ms late |
 
 The bridge under test talks to the real Hermes unless it runs with `--echo`: Hermes then gets a session of its own

@@ -509,6 +509,7 @@ class LiveConversation(Conversation):
                 log(f"live: xAI session ready in {(time.monotonic() - t0) * 1000:.0f} ms, voice {voice}, "
                     f"{self.args.live_silence} ms of silence ends a turn"
                     + (f", threshold {self.args.live_threshold:g}" if self.args.live_threshold is not None else "")
+                    + (f", microphone {self.args.live_mic_gain:+g} dB" if self.args.live_mic_gain else "")
                     + (f", microphone {self.args.live_duck:g} dB while Keryx talks" if self.args.live_duck else "")
                     + f"; sending {backlog:.2f} s of buffered audio, then live", self)
                 first = self.frame - int(self.args.preroll * self.mic.rate)
@@ -593,6 +594,7 @@ class LiveConversation(Conversation):
         cursor = max(cursor, mic.oldest())
         self.cursor0 = cursor
         duck = 10 ** (self.args.live_duck / 20) if self.args.live_duck else 1.0
+        gain = 10 ** (self.args.live_mic_gain / 20)  # voice ID and the wake check hear the microphone as it is
         step = mic.chunk * UP_CHUNKS  # in the microphone's frames; what the reader makes of them is 16 kHz PCM
         sent, window = 0, []
         while True:
@@ -602,7 +604,7 @@ class LiveConversation(Conversation):
                 continue
             self.mic_at = time.monotonic()
             for start in range(cursor, cursor + n, step):
-                pcm = read(start, start + step).tobytes()
+                pcm = apply_gain(read(start, start + step).tobytes(), gain)
                 if duck != 1.0 and self.playing():
                     pcm = apply_gain(pcm, duck)
                 self.sent.append(pcm)

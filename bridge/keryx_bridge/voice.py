@@ -345,8 +345,14 @@ def add_arguments(parser, save_dir):
     parser.add_argument("--live-silence", type=int, default=700,
                         help="ms of silence after which xAI takes the user's turn for finished (default 700)")
     parser.add_argument("--live-threshold", type=float,
-                        help="how sure xAI's voice detection must be that it hears speech, 0..1; higher lets less of "
-                             "Keryx's own echo through (default: xAI's own, 0.85)")
+                        default=float(env("KERYX_LIVE_THRESHOLD", "0")) or None,
+                        help="how sure xAI's voice detection must be that it hears speech, 0..1: lower takes quieter "
+                             "speech, higher lets less of Keryx's own echo through (default KERYX_LIVE_THRESHOLD, "
+                             "else xAI's own, 0.85)")
+    parser.add_argument("--live-mic-gain", type=float, default=float(env("KERYX_LIVE_MIC_GAIN", "0")),
+                        help="dB applied to the microphone on its way to xAI, e.g. 10: the board gives ordinary "
+                             "speech at about -33 dBFS, and what is quieter than about -40 xAI does not take for "
+                             "speech (default KERYX_LIVE_MIC_GAIN, else 0)")
     parser.add_argument("--live-duck", type=float, default=0.0,
                         help="dB applied to the microphone while Keryx is talking, e.g. -12, so that its echo stays "
                              "under the voice detection (default 0: the microphone as it is)")

@@ -99,6 +99,9 @@ class Board:
             if self.play_open and self.play_ending and len(self.buffer) == 0 and self.started is not None:
                 await self.finish("all played")
             frame = np.zeros(up, np.int32)
+            if self.args.noise is not None:  # the room: white noise at that level
+                frame += (np.random.default_rng().standard_normal(up) * 32768 * 10 ** (self.args.noise / 20)
+                          ).astype(np.int32)
             said, self.say = self.say[:up], self.say[up:]
             frame[:len(said)] += said
             if self.args.echo is not None:
@@ -199,6 +202,9 @@ async def run(args):
         script[1] = (args.over, "playing", script[1][2])
     async with aiohttp.ClientSession() as session:
         lines = [await tts(session, text) for _, _, text in script]
+        if args.level is not None:
+            lines = [np.clip(line * (32768 * 10 ** (args.level / 20) / max(1.0, np.sqrt(np.mean(np.square(
+                line.astype(np.float64)))))), -32768, 32767).astype(np.int16) for line in lines]
         log("the user's lines are synthesized")
         async with session.ws_connect(args.url) as ws:
             await ws.send_str(json.dumps({"type": "hello", "id": "keryx-fake", "token": env("KERYX_BRIDGE_TOKEN"),
@@ -223,6 +229,10 @@ def main():
     parser.add_argument("--stop-after", type=float,
                         help="press the stop button this many seconds after Keryx first starts to speak")
     parser.add_argument("--clip", help="a WAV posted as the wake clip (16 kHz mono), or `silence`, for the wake check")
+    parser.add_argument("--level", type=float,
+                        help="how loud the user talks: dBFS over each line (default: as xAI's TTS gives it, about "
+                             "-20); the real board gives about -33 for ordinary speech across a room")
+    parser.add_argument("--noise", type=float, help="white noise in the microphone, dBFS (a quiet room: about -65)")
     parser.add_argument("--echo", type=float,
                         help="dB of the playback mixed back into the microphone, 100 ms late: a crude stand-in for "
                              "the echo left after the XVF3800")
