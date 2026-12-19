@@ -49,6 +49,7 @@ LEAD = 0.6  # s of the answer kept ahead on the board: xAI sends speech many tim
 ANSWER_WAIT = 1.5  # s after the user stops that the model's own answer goes first, before anything we want said
 ASKED_WAIT = 2.5  # s a response we asked for may stay unacknowledged before we stop waiting for it
 MIC_STALL = 2.0  # s without microphone frames: the board has stopped streaming
+SETUP_WAIT = 5.0  # s xAI has to take the session's settings before the wake word gets the chained pipeline
 TAIL_WAIT = 0.6  # s without more text after which the end of a sentence is said, though no next one has begun
 TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
@@ -253,6 +254,7 @@ class LiveConversation(Conversation):
             "over the last second", self)
         try:
             t0 = time.monotonic()
+            ws = None
             try:
                 secret = await grant(self.args)
                 voice = self.args.live_voice or secret["voice"]
@@ -261,13 +263,22 @@ class LiveConversation(Conversation):
                 ws = await asyncio.wait_for(self.app.session.ws_connect(
                     secret["url"], protocols=[f"xai-client-secret.{secret['token']}"], heartbeat=None,
                     max_msg_size=1 << 23), 10)
+                await ws.send_str(json.dumps(self.session_update(voice)))
+                # a socket is not a session yet: without the settings there is no persona and no tools
+                if why := await self.configured(ws, voice):
+                    raise RuntimeError(why)
             except (RuntimeError, ValueError, KeyError, OSError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+                if ws is not None:
+                    await ws.close()
                 return await self.fall_back(score, e)
+            except asyncio.CancelledError:  # the conversation was dropped while it was being set up
+                if ws is not None:
+                    await ws.close()
+                raise
             async with ws:
                 self.ws = ws
-                await ws.send_str(json.dumps(self.session_update(voice)))
                 backlog = (self.mic.frames - self.frame) / self.mic.rate + self.args.preroll
-                log(f"live: connected to xAI in {(time.monotonic() - t0) * 1000:.0f} ms, voice {voice}, "
+                log(f"live: xAI session ready in {(time.monotonic() - t0) * 1000:.0f} ms, voice {voice}, "
                     f"{self.args.live_silence} ms of silence ends a turn"
                     + (f", threshold {self.args.live_threshold:g}" if self.args.live_threshold is not None else "")
                     + (f", microphone {self.args.live_duck:g} dB while Keryx talks" if self.args.live_duck else "")
@@ -289,6 +300,29 @@ class LiveConversation(Conversation):
             self.state = "over"
             if self.chained is None:  # else the chained conversation that took over has ended everything itself
                 await self.close()
+
+    async def configured(self, ws, voice):
+        """Waits for xAI to take the session's settings (`session.updated`); None, or why it did not: an error, the
+        socket gone, or nothing within SETUP_WAIT. xAI takes a voice it does not know without a word and speaks as
+        another: that only goes into the log."""
+        deadline = time.monotonic() + SETUP_WAIT
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                msg = await ws.receive(timeout=left)
+            except asyncio.TimeoutError:
+                break
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                return f"the socket ended before the session was set up ({msg.type.name} {msg.data!r})"
+            event = json.loads(msg.data)
+            if event.get("type") == "error":
+                return f"xAI refused the session: {json.dumps(event.get('error') or event, ensure_ascii=False)[:300]}"
+            if event.get("type") == "session.updated":
+                self.on_session(event)
+                took = str((event.get("session") or {}).get("voice") or "")
+                if took.lower() != voice.lower():
+                    log(f"live: xAI does not know the voice {voice!r} and speaks as {took!r} (--live-voice)", self)
+                return None
+        return f"xAI did not take the session's settings within {SETUP_WAIT:g} s"
 
     async def close(self):
         # a conversation that ends in the middle of things (the stop button, a mute, the board gone, end --now)
