@@ -524,16 +524,42 @@ class Bridge:
         wake_id = await asyncio.to_thread(self.wakelog.save, pcm, score) if self.wakelog is not None else None
         log(f"board → wake clip {wake_id or '(not kept)'}, score {score}, {len(pcm) / 2 / STT_RATE:.1f} s",
             None if self.assistant.idle() else self.assistant.conversation)
+        # the conversation this wake started, fixed now: the running one if it began within 3 s; with none
+        # running, the clip came before its wake message, and its conversation is the next one to start
+        conv = None if self.assistant.idle() else self.assistant.conversation
+        target = conv if conv is not None and received - conv.start < 3 else None
+        following = self.assistant.conversations + 1 if conv is None else None
+        if self.assistant.voiceid:
+            self.spawn(self.voice_wake(pcm, received, target, following))
         if self.args.wake_check:
-            # the conversation this wake started, fixed now: the running one if it began within 3 s; with none
-            # running, the clip came before its wake message, and its conversation is the next one to start
-            conv = None if self.assistant.idle() else self.assistant.conversation
-            target = conv if conv is not None and received - conv.start < 3 else None
-            following = self.assistant.conversations + 1 if conv is None else None
-            task = asyncio.create_task(self.check_wake(pcm, wake_id, received, target, following))
-            self.wake_checks.add(task)
-            task.add_done_callback(self.wake_checks.discard)
+            self.spawn(self.check_wake(pcm, wake_id, received, target, following))
         return web.json_response({"id": wake_id})
+
+    def spawn(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.wake_checks.add(task)
+        task.add_done_callback(self.wake_checks.discard)
+
+    def wake_conversation(self, received, target, following):
+        """The conversation started by the wake whose clip came at `received`: target, or else the one numbered
+        `following` if it began within 3 s of the clip."""
+        if target is not None or following is None:
+            return target
+        latest = self.assistant.conversation
+        if latest is not None and latest.number == following and abs(latest.start - received) < 3:
+            return latest
+        return None
+
+    async def voice_wake(self, pcm, received, target, following):
+        """Gives the wake clip to the conversation its wake started, when that one wants it (live mode: voice ID of
+        the wake phrase). The clip can be here before the wake message: its conversation gets a second to start."""
+        for _ in range(50):
+            conv = self.wake_conversation(received, target, following)
+            if conv is not None:
+                if hasattr(conv, "hear_wake") and conv.state != "over":
+                    conv.hear_wake(pcm)
+                return
+            await asyncio.sleep(0.02)
 
     async def check_wake(self, pcm, wake_id, received, target, following):
         """The second opinion (wakecheck.py): xAI transcribes the clip twice, as it is and with the microphone's
@@ -552,11 +578,7 @@ class Bridge:
             if texts:
                 log(f"wake check: xAI heard {texts[0]!r} and one transcript did not come: the wake stands")
             return
-        conv = target
-        if conv is None and following is not None:
-            latest = self.assistant.conversation
-            if latest is not None and latest.number == following and abs(latest.start - received) < 3:
-                conv = latest
+        conv = self.wake_conversation(received, target, following)
         ours = conv is not None and conv.state != "over" and not getattr(conv, "wake_checked", False)
         both = f"{texts[0]!r} in the clip" + (f" and {texts[1]!r} with the {len(tail) / 2 / STT_RATE:.1f} s after it"
                                                if len(texts) > 1 else "")

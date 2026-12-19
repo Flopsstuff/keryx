@@ -876,6 +876,10 @@ class Assistant:
                 log(f"Hermes is up after {time.monotonic() - waiting:.0f} s of waiting")
             self.model = json.loads(body)["data"][0]["id"]
             log(f"hermes: {self.args.hermes}, model {self.model!r} ({(time.monotonic() - t0) * 1000:.0f} ms)")
+        if self.args.live:
+            from .live import services  # live.py builds on this module
+
+            services.lines(self, start=True)  # a collection that is due starts now, not at the first wake word
         await self.tts_socket()
 
     async def tts_socket(self, conversation=None):

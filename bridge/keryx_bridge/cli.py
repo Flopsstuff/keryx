@@ -11,6 +11,8 @@
   keryx-bridge unmute            start it listening again
   keryx-bridge console LINE      run a line of the board's console through a running bridge (a safe set only)
   keryx-bridge end [--now]       end the conversation once the answer in progress has been played (--now: at once)
+  keryx-bridge services [--refresh]   live mode: the services the voice model is told Hermes has (its MCP
+                                 servers), from the bridge's file of them; --refresh asks every server anew
   keryx-bridge wakes [N]         the latest N (10) wakes in the wake log: id, time, score, label
   keryx-bridge wake-label false|true|none [ID]   label a wake in the wake log, the latest without an ID
 """
@@ -41,6 +43,31 @@ def run(argv):
         asyncio.run(serve(args))
     except KeyboardInterrupt:
         pass
+
+
+async def live_services(argv):
+    """What the voice model's prompt says of Hermes' services; collects them first when that is due or asked for."""
+    from .live import services  # live mode's own module
+
+    parser = argparse.ArgumentParser(prog="keryx-bridge services",
+                                     description="The services live mode's voice model is told Hermes has.")
+    add_arguments(parser, "recordings/bridge")
+    parser.add_argument("--refresh", action="store_true", help="ask every MCP server that is on anew")
+    args = finish_arguments(parser.parse_args(argv))
+    async with aiohttp.ClientSession() as session:
+        hermes = {"Authorization": f"Bearer {env('HERMES_API_KEY')}"}
+        async with session.get(f"{args.hermes}/models", headers=hermes, timeout=aiohttp.ClientTimeout(total=10)) as r:
+            model = (await r.json())["data"][0]["id"]
+        app = argparse.Namespace(args=args, session=session, hermes=hermes, model=model)
+        lines = services.lines(app)
+        if args.refresh:
+            if services.task is not None:
+                await services.task
+            await services.collect(app, again=True)
+        elif services.task is not None:
+            await services.task
+        lines = [services.line(s) for s in services.servers if s.get("enabled")]
+    print(f"\n{services.path()}\n" + ("\n".join(f"- {line}" for line in lines) or "no service is on"))
 
 
 async def check_services():
@@ -229,6 +256,8 @@ def main():
         pair(rest)
     elif command == "check":
         sys.exit(0 if asyncio.run(check_services()) else 1)
+    elif command == "services":
+        asyncio.run(live_services(rest))
     elif command == "status":
         status, body = asyncio.run(control("GET", "status"))
         print(json.dumps(body, ensure_ascii=False, indent=1))
