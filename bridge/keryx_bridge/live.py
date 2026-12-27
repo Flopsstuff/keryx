@@ -103,8 +103,8 @@ TOOLS = [
              "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
              "conversation and the earlier ones, is forgotten by you and by the agent, and a task under way is "
              "stopped. What the agent keeps in its long-term memory stays. The conversation goes on.",
-             also="What else the user asked for in the same utterance, restated completely; empty when nothing. You get "
-                  "a turn to do it."),
+             also="What else the user asked for in the same utterance, restated completely; empty when nothing. You "
+                  "get a turn to do it."),
     function("end_conversation",
              "Stop listening once your goodbye has been said. Call it in the same turn as a short goodbye, only when "
              "the user has made clear the conversation is over."),
@@ -541,6 +541,7 @@ class LiveConversation(Conversation):
                 first = self.frame - int(self.args.preroll * self.mic.rate)
                 workers = [asyncio.create_task(self.send_audio(ws, first)), asyncio.create_task(self.play())]
                 self.mic_at = time.monotonic()  # the microphone is watched from here on
+                self.quiet_since = self.mic_at  # and so is silence: a slow start is not the user's
                 try:
                     await self.listen(ws)
                 finally:
