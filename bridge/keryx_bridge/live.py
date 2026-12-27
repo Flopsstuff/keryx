@@ -99,6 +99,12 @@ TOOLS = [
              message="The user's change, restated completely."),
     function("cancel_hermes",
              "Stop the task the agent is working on, only when the user wants it stopped with nothing in its place."),
+    function("new_session",
+             "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
+             "conversation and the earlier ones, is forgotten by you and by the agent, and a task under way is "
+             "stopped. What the agent keeps in its long-term memory stays. The conversation goes on.",
+             also="What else the user asked for in the same utterance, restated completely; empty when nothing. You get "
+                  "a turn to do it."),
     function("end_conversation",
              "Stop listening once your goodbye has been said. Call it in the same turn as a short goodbye, only when "
              "the user has made clear the conversation is over."),
@@ -391,6 +397,7 @@ class LiveConversation(Conversation):
         self.relayed = set()  # ids of the speech items that are Hermes' answer, not the model's own words
         self.relaying = False  # the response in progress says Hermes' words
         self.thinking = None  # when the board was last asked for its thinking loop, while it may still be on
+        self.said_items = []  # (item id, role) of xAI's conversation, in order, to be able to forget them
         self.turns = []  # (who, text) as spoken, for Hermes to know what a request refers to
         self.heard = None  # the voice ID task of the user's latest utterance, or of the wake phrase before any
         self.told = None  # (name, confidence) of the voice tag the model was told last
@@ -452,12 +459,9 @@ class LiveConversation(Conversation):
 
     # ------------------------------------------------------------ the conversation
 
-    def session_update(self, voice):
+    def instructions(self):
+        """The model's prompt with its parameters and the session's earlier conversations."""
         board = self.app.board
-        tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
-                                                 (MUTE, getattr(board, "mute_for", None)),
-                                                 (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
-        tools += web_search(self.args)
         prompt = pathlib.Path(self.args.live_prompt).expanduser().read_text().strip()
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
@@ -475,12 +479,20 @@ class LiveConversation(Conversation):
         if past := earlier(self.app.history, time.time(), self.began):
             prompt += "\n\nEarlier conversations, oldest first:\n" + past
             log(f"live: {len(past)} chars of this session's earlier conversations go into the prompt", self)
+        return prompt
+
+    def session_update(self, voice):
+        board = self.app.board
+        tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
+                                                 (MUTE, getattr(board, "mute_for", None)),
+                                                 (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
+        tools += web_search(self.args)
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
         return {"type": "session.update", "session": {
             "voice": voice,
-            "instructions": prompt,
+            "instructions": self.instructions(),
             "turn_detection": detection,
             # the microphone's reader gives 16 kHz whatever its own frame clock is (48 kHz on the USB card)
             "audio": {"input": {"format": {"type": "audio/pcm", "rate": STT_RATE},
@@ -785,7 +797,7 @@ class LiveConversation(Conversation):
                               "content": [{"type": "output_text", "text": text}]}}
         elif self.owed:
             self.owed = False
-            log("xAI ← response.create: the model called a tool without a word", self)
+            log("xAI ← response.create: the model is owed a turn after a tool call", self)
             event = {"type": "response.create"}
         else:
             return
@@ -832,6 +844,12 @@ class LiveConversation(Conversation):
                 self.note("[The user cancelled the previous request while you were working on it]")
             self.drop_task("the user cancelled it")
             output = {"status": "cancelled"}
+        elif name == "new_session":
+            stopped = self.working
+            self.forget()
+            also = str(arguments.get("also") or "").strip()
+            output = {"status": "new session", **({"note": "The task under way was stopped."} if stopped else {}),
+                      **({"now": f"Do what else the user asked for, unless you already have: {also}"} if also else {})}
         elif name == "end_conversation":
             self.end_after_answer = "the model ended it"  # once what is being said, the goodbye, has been played
             output = {"status": "ending"}
@@ -844,7 +862,7 @@ class LiveConversation(Conversation):
         self.post({"type": "conversation.item.create",
                    "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         refused = "error" in output or output.get("status") == "busy"
-        if (len(words(self.said_now)) < 2 or refused) and name != "end_conversation":
+        if (len(words(self.said_now)) < 2 or refused or "now" in output) and name != "end_conversation":
             # a tool called in silence: the model gets a turn to say what it is doing. And one after a call that was
             # not carried out, whatever it has said: it has just promised the user something that is not happening
             self.owed = True
@@ -883,6 +901,25 @@ class LiveConversation(Conversation):
                          "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         if not spoke or "error" in output:  # as in tool(): what it said was done was not
             self.owed = True
+
+    def forget(self):
+        """A new session in the middle of a conversation: Hermes gets a new chat, and the model loses the earlier
+        conversations from its prompt and this one from its context. The utterance that asked for it stays, since it
+        may ask for more, and so do the voice tags (the system's items)."""
+        self.drop_task("a new session")
+        old = self.app.session_id
+        self.app.new_session()
+        self.app.touch()
+        log(f"new session on request: Hermes session {self.app.session_id} after {old}", self)
+        said = [i for i, (who, _) in enumerate(self.turns) if who == "User"]
+        self.turns = self.turns[said[-1]:] if said else []
+        asked = [i for i, (_, role) in enumerate(self.said_items) if role == "user"]
+        last = asked[-1] if asked else 0
+        gone = [item for item, role in self.said_items[:last] if role != "system"]
+        self.said_items = [kept for kept in self.said_items if kept[0] not in gone]
+        self.post({"type": "session.update", "session": {"instructions": self.instructions()}})
+        for item in gone:
+            self.post({"type": "conversation.item.delete", "item_id": item})
 
     def delegate(self, request, changed=False):
         self.asked += 1
@@ -1139,6 +1176,11 @@ class LiveConversation(Conversation):
             self.app.remember(self, "keryx", untagged(text))
             print(f"\n    keryx: {text}\n", flush=True)
 
+    def on_item(self, event):
+        item = event.get("item") or {}
+        if item.get("id") and all(item["id"] != known for known, _ in self.said_items):
+            self.said_items.append((item["id"], item.get("role")))
+
     def on_item_done(self, event):
         item = event.get("item") or {}
         if item.get("type") == "function_call" and item.get("call_id"):
@@ -1157,7 +1199,8 @@ class LiveConversation(Conversation):
                 self.calls.setdefault(item["call_id"], item)
         self.response, self.relaying = None, False
         calls, self.calls = self.calls, {}
-        for call in calls.values():
+        # a new session first: it stops the task under way, not one asked for in the same breath
+        for call in sorted(calls.values(), key=lambda c: c.get("name") != "new_session"):
             if call.get("status", status) == "completed":  # not one of a response the user cut short
                 self.tool(call)
         self.pump()  # before the answer is closed: what comes next is the same stretch of sound
@@ -1173,6 +1216,8 @@ class LiveConversation(Conversation):
 
     HANDLERS = {
         "session.updated": on_session,
+        "conversation.item.added": on_item,
+        "conversation.item.created": on_item,
         "input_audio_buffer.speech_started": on_speech_started,
         "input_audio_buffer.speech_stopped": on_speech_stopped,
         "conversation.item.input_audio_transcription.completed": on_transcript,

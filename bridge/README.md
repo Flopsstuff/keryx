@@ -204,6 +204,9 @@ user stops. Hermes only does the work:
   goes on from them and answers "what did you tell me about …?" itself. It lasts exactly as long as Hermes' chat:
   when a wake word starts a new Hermes session (`KERYX_SESSION_TIMEOUT` without talk), the history starts empty
   too. Phrases of the chained pipeline and of `say.sh` are kept as well.
+- "Начни новую сессию" (`new_session`) does the same at once, in the middle of a conversation: Hermes gets a new
+  chat, the kept phrases are deleted, and so is what was said so far from xAI's own context; a task under way is
+  stopped. Hermes' long-term memory stays.
 - The model's prompt lists the services connected to Hermes: the MCP servers switched on in its profile, each with
   a line on what it is for and the names of some of its tools. The model then knows a service when the user names
   it or asks for what it does ("check my notes", "turn the light off") and hands the request over, and can say what

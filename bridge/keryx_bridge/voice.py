@@ -978,11 +978,15 @@ class Assistant:
             if self.session_id is not None:
                 log(f"Hermes session {self.session_id}: the last phrase was {idle / 60:.0f} min ago, starting a new "
                     "one", conv)
-            self.session_id = f"keryx-{time.strftime('%Y%m%d-%H%M%S')}"
-            self.notes.clear()
-            self.history = []  # the voice model's memory lasts as long as Hermes' chat
-            self.save_history()
+            self.new_session()
         return self.session_id
+
+    def new_session(self):
+        """A new chat in Hermes; what the bridge kept of the one before it goes too."""
+        self.session_id = f"keryx-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.notes.clear()
+        self.history = []  # the voice model's memory lasts as long as Hermes' chat
+        self.save_history()
 
     def touch(self):
         """A phrase was heard or said: the session's idle time starts again from here."""
