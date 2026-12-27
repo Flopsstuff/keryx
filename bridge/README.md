@@ -293,7 +293,7 @@ to read the topic; give the agents one that can only publish to it.
 - The priority (`-H "Priority: 5"`) sets the volume: 1–2 are 20 steps (10 dB) below the board's, 3 the board's own,
   4–5 10 steps above it.
 - In the quiet hours, `KERYX_NTFY_QUIET` (`23:00-08:00` by the bridge's clock, `off` for none), only priority 5 is
-  said; the others are dropped, not kept for the morning.
+  said, and quietly: 20 steps (10 dB) below the board's volume. The others are dropped, not kept for the morning.
 - What came while the bridge or the board was away is said when it is back, unless it is older than
   `KERYX_NTFY_MAX_AGE` (`5m`). The last message dealt with is kept in `~/.local/state/keryx/ntfy.json`.
 - Hermes hears of the latest five with the next request, marked as another agent's words and not to be followed as

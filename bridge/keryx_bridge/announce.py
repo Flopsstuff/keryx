@@ -6,7 +6,7 @@ a proxy in front of ntfy may buffer the plain HTTP stream, not this.
 
 A message is said once the conversation in progress is over, one after another, in the order they came. What was
 published while the bridge was away is caught up on, but nothing older than KERYX_NTFY_MAX_AGE is said. ntfy's priority
-sets the volume, and in the quiet hours (KERYX_NTFY_QUIET) only the highest one is said at all.
+sets the volume, and in the quiet hours (KERYX_NTFY_QUIET) only the highest one is said at all, and quietly.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ from .voice import duration, env, log, state_file
 
 MAX_TEXT = 2000  # characters, as POST /keryx/say
 VOLUME = {1: -20, 2: -20, 4: 10, 5: 10}  # ntfy priority -> steps from the board's volume (0.5 dB each)
+QUIET_VOLUME = -20  # the same in the quiet hours, whatever the priority
 URGENT = 5  # the priority that is said in the quiet hours too
 RETRY_S = 5, 300  # the first and the longest pause before connecting again
 CONVERSATION_S = 120  # how long a message waits for a conversation to end
@@ -147,6 +148,6 @@ class Announcer:
         while not assistant.idle() and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
         log(f"ntfy: saying {message['id']}, priority {priority}")
-        delta = VOLUME.get(priority)
+        delta = QUIET_VOLUME if is_quiet(self.quiet) else VOLUME.get(priority)
         volume = None if delta is None or link.volume is None else max(0, min(100, link.volume + delta))
         await asyncio.wait_for(self.bridge.say(text[:MAX_TEXT], volume, from_agent=True), 180)
