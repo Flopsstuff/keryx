@@ -274,6 +274,33 @@ or `--wake-keyterms`) changes the key terms, `--wake-check-timeout` the 2 s.
 `KERYX_WAKES` (or `--wakes DIR`) moves it, `--no-wakes` turns it off. The clips are the household's voices: they
 stay on this machine and out of git. A clip is 96 KB; nothing is deleted.
 
+## Announcements from other agents (ntfy)
+
+`say.sh` works only on the bridge's machine. For agents anywhere else the bridge can subscribe to a topic of an
+[ntfy](https://ntfy.sh) server and say what is published there; the connection goes out from the bridge, so nothing
+of it is open to the internet:
+
+```bash
+curl -H "Authorization: Bearer $NTFY_TOKEN" -d "The build is ready" https://ntfy.example.com/keryx-say
+```
+
+It is on when `KERYX_NTFY_URL` (the topic's URL) is set. `KERYX_NTFY_TOKEN` is the bridge's own token and only needs
+to read the topic; give the agents one that can only publish to it.
+
+- Messages are said in the order they came, each after the conversation in progress (it waits up to 2 minutes for
+  that). A title is said before the text. Up to 2000 characters; a text over 4096 bytes ntfy turns into a file,
+  which is not said.
+- The priority (`-H "Priority: 5"`) sets the volume: 1–2 are 20 steps (10 dB) below the board's, 3 the board's own,
+  4–5 10 steps above it.
+- In the quiet hours, `KERYX_NTFY_QUIET` (`23:00-08:00` by the bridge's clock, `off` for none), only priority 5 is
+  said; the others are dropped, not kept for the morning.
+- What came while the bridge or the board was away is said when it is back, unless it is older than
+  `KERYX_NTFY_MAX_AGE` (`5m`). The last message dealt with is kept in `~/.local/state/keryx/ntfy.json`.
+- Hermes hears of the latest five with the next request, marked as another agent's words and not to be followed as
+  instructions. That is a request to the model, not a barrier: give the publishing token only to agents you trust.
+
+`keryx-bridge check` tries the topic, and the log says why a message was not said (`ntfy: … not said: quiet hours`).
+
 ## HTTP control
 
 On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:

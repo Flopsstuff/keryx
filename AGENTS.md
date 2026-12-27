@@ -186,6 +186,8 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
   code, docs or the prompt;
+- announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
+  messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,
   `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the bridge restarts),
   `POST /keryx/console` (a safe set of console commands, checked on the board), `POST /keryx/end`,

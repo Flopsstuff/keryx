@@ -45,6 +45,8 @@ Keryx in that transcript is ended as a false wake; GET <path>/wakes?count=N list
 POST <path>/wake-label with {"label": "false"|"true"|null} and optionally {"id": "…"} labels one (the latest when no
 id is given).
 
+With KERYX_NTFY_URL set the bridge also says the messages of an ntfy topic (announce.py).
+
 The bridge checks the token against the KERYX_BRIDGE_TOKEN setting. Everything else (Hermes, xAI, the options)
 lives in voice.py.
 """
@@ -65,6 +67,7 @@ import aiohttp
 import numpy as np
 from aiohttp import web
 
+from .announce import Announcer
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, speakable, untagged
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
@@ -696,12 +699,13 @@ class Bridge:
             return web.json_response({"error": f"could not say it: {e}"}, status=502)
         return web.json_response({"said_s": round(seconds, 1)})
 
-    async def say(self, text, volume=None):
+    async def say(self, text, volume=None, from_agent=False):
         """Speaks text on the board outside the conversation's own answers; returns seconds of speech.
 
         `volume` (0..100, the board's scale) says it at that volume instead of the board's: below the board's volume
         the bridge turns the speech down itself, so the board's volume and its ring stay as they are; above it the
-        board's volume goes up for the phrase and back afterwards."""
+        board's volume goes up for the phrase and back afterwards. `from_agent`: a message of the ntfy topic
+        (announce.py), which Hermes is told is not the user's or its own."""
         async with self.say_lock:
             for _ in range(600):  # let an answer in progress finish first, up to 2 minutes
                 conv = None if self.assistant.idle() else self.assistant.conversation
@@ -746,7 +750,7 @@ class Bridge:
                 if restore is not None:
                     await self.link.set_volume({"value": restore})
             # Hermes hears about it with the next request: a follow-up like "what did you say?" then has its answer
-            self.assistant.said_on_own(text)
+            self.assistant.said_on_own(text, from_agent)
             log(f"say: done, {audio / 2 / self.speaker.rate:.1f} s", conv)
             return audio / 2 / self.speaker.rate
 
@@ -840,7 +844,9 @@ async def serve(args):
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
         log(f"ready: ws://{args.host}:{args.port}{args.path}, waiting for the board. Ctrl-C stops.")
+        announcer = asyncio.create_task(Announcer(bridge, session).run())
         try:
             await bridge.assistant.heartbeat(bridge.status)
         finally:
+            announcer.cancel()
             await runner.cleanup()

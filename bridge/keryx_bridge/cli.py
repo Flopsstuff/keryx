@@ -29,6 +29,7 @@ import time
 import aiohttp
 
 from . import __version__
+from .announce import settings as ntfy_settings
 from .server import add_server_arguments, serve
 from .voice import CONFIG, add_arguments, duration, env, finish_arguments, system_prompt
 from .voiceid import VoiceID
@@ -125,6 +126,16 @@ async def check_services():
                        if good else str(event)[:200])
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             report(False, "xAI text-to-speech", repr(e))
+        url, headers = ntfy_settings()
+        if not url:
+            print("  --   ntfy announcements off: no KERYX_NTFY_URL")
+        else:
+            try:
+                async with session.get(f"{url}/json", params={"poll": "1", "since": "1s"}, headers=headers,
+                                       timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    report(resp.status == 200, "ntfy announcements", f"{url}, HTTP {resp.status}")
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                report(False, "ntfy announcements", f"{url}: {e!r}")
     return ok
 
 
