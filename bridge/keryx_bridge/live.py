@@ -9,7 +9,8 @@ chained pipeline), `steer_hermes` changes the task under way (that request is dr
 change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
-ending the conversation. Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
+ending the conversation. So it does the tools of the MCP servers in the bridge's config (mcp.py), through the bridge.
+Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
 The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), not on an API key:
 for every conversation Hermes' own code mints a short-lived client secret (`GRANT`, run by Hermes' Python under the
@@ -41,6 +42,7 @@ import traceback
 import aiohttp
 import numpy as np
 
+from .mcp import servers
 from .voice import (SENTENCE_END, STT_RATE, Conversation, Exchange, apply_gain, dbfs, log, similar, speakable,
                     state_file, tags_closed, untagged, words)
 from .voiceid import PAD as VOICE_PAD
@@ -51,6 +53,7 @@ LEAD = 0.6  # s of the answer kept ahead on the board: xAI sends speech many tim
 ANSWER_WAIT = 1.5  # s after the user stops that the model's own answer goes first, before anything we want said
 ASKED_WAIT = 2.5  # s a response we asked for may stay unacknowledged before we stop waiting for it
 MIC_STALL = 2.0  # s without microphone frames: the board has stopped streaming
+MCP_WAIT = 1.0  # s the MCP servers get beyond the client secret, which they are asked alongside of
 SETUP_WAIT = 5.0  # s xAI has to take the session's settings before the wake word gets the chained pipeline
 WAKE_VOICE = 1.0  # s of the wake clip's end that voice ID hears: the wake phrase without the room before it
 VOICE_NEWS = 0.15  # the model hears of the same speaker again when voice ID's confidence moved by this much
@@ -393,6 +396,7 @@ class LiveConversation(Conversation):
         self.owed = False  # the model called a tool without a word: it gets a turn to say what it is doing
         self.forcing = False  # the response we asked for last says a text of ours
         self.request = None  # the request Hermes is working on (`task` is the conversation's own, set by the Assistant)
+        self.calling = 0  # calls of MCP tools under way
         self.asked = 0  # requests handed to Hermes in this conversation
         self.relayed = set()  # ids of the speech items that are Hermes' answer, not the model's own words
         self.relaying = False  # the response in progress says Hermes' words
@@ -471,6 +475,8 @@ class LiveConversation(Conversation):
             prompt += f"\n- Where the speaker is: {self.args.live_location}"
         if lines := services.lines(self.app):
             prompt += "\n- Services connected to the agent:" + "".join(f"\n  - {line}" for line in lines)
+        if own := servers.prompt():
+            prompt += "\n- Services you work yourself:\n" + own
         if self.app.voiceid:
             prompt += (f"\n- Voice recognition: on; it knows {', '.join(self.app.voiceid.names[:-1])}, the people who "
                        "live here")
@@ -486,7 +492,7 @@ class LiveConversation(Conversation):
         tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
                                                  (MUTE, getattr(board, "mute_for", None)),
                                                  (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
-        tools += web_search(self.args)
+        tools += web_search(self.args) + servers.functions()
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
@@ -509,9 +515,11 @@ class LiveConversation(Conversation):
             t0 = time.monotonic()
             ws = None
             try:
+                asked = servers.refresh(self.app.session)
                 secret = await grant(self.args)
                 voice = self.args.live_voice or secret["voice"]
                 log(f"live: client secret from Hermes' xAI sign-in in {(time.monotonic() - t0) * 1000:.0f} ms", self)
+                await asyncio.wait({asked}, timeout=MCP_WAIT)  # a slower one keeps what it said last
                 t0 = time.monotonic()
                 ws = await asyncio.wait_for(self.app.session.ws_connect(
                     secret["url"], protocols=[f"xai-client-secret.{secret['token']}"], heartbeat=None,
@@ -724,7 +732,7 @@ class LiveConversation(Conversation):
             now = time.monotonic()
             self.pump()
             # the moment after the user stops belongs to the model's answer, which is about to start
-            busy = self.user_talking or self.answering or self.owed or now < self.answer_due
+            busy = self.user_talking or self.answering or self.owed or self.calling or now < self.answer_due
             self.state = "speaking" if self.playing() else "thinking" if busy and not self.user_talking \
                 else "listening"
             self.think(now)
@@ -857,6 +865,10 @@ class LiveConversation(Conversation):
         elif name in ("set_volume", "mute_microphone", "false_wake"):
             self.spawn(self.device(name, call_id, arguments, len(words(self.said_now)) >= 2))
             return  # answered when the board has
+        elif name in servers.offered():
+            self.calling += 1
+            self.spawn(self.service(name, call_id, arguments))
+            return  # answered when the server has
         else:
             output = {"error": f"Unknown tool: {name}"}
         log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
@@ -901,6 +913,20 @@ class LiveConversation(Conversation):
         await self.send({"type": "conversation.item.create",
                          "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         if not spoke or "error" in output:  # as in tool(): what it said was done was not
+            self.owed = True
+
+    async def service(self, name, call_id, arguments):
+        """A tool of an MCP server. The model says nothing before it has the answer, so it always gets a turn then:
+        one for all the calls it made together."""
+        t0 = time.monotonic()
+        try:
+            output = json.dumps(await servers.call(self.app.session, name, arguments), ensure_ascii=False)
+            log(f"xAI ← {name} in {(time.monotonic() - t0) * 1000:.0f} ms: {output[:200]}", self)
+            await self.send({"type": "conversation.item.create",
+                             "item": {"type": "function_call_output", "call_id": call_id, "output": output}})
+        finally:
+            self.calling -= 1
+        if not self.calling:
             self.owed = True
 
     def forget(self):

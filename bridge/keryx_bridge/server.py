@@ -68,6 +68,7 @@ import numpy as np
 from aiohttp import web
 
 from .announce import Announcer
+from .mcp import servers
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, speakable, untagged
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
@@ -844,6 +845,8 @@ async def serve(args):
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
         log(f"ready: ws://{args.host}:{args.port}{args.path}, waiting for the board. Ctrl-C stops.")
+        if args.live:
+            servers.refresh(session)  # so that the log tells at once which of them answer
         announcer = asyncio.create_task(Announcer(bridge, session).run())
         try:
             await bridge.assistant.heartbeat(bridge.status)

@@ -30,6 +30,7 @@ import aiohttp
 
 from . import __version__
 from .announce import settings as ntfy_settings
+from .mcp import config_path, servers
 from .server import add_server_arguments, serve
 from .voice import CONFIG, add_arguments, duration, env, finish_arguments, system_prompt
 from .voiceid import VoiceID
@@ -126,6 +127,12 @@ async def check_services():
                        if good else str(event)[:200])
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             report(False, "xAI text-to-speech", repr(e))
+        await servers.refresh(session)
+        if not servers.servers:
+            print(f"  --   no MCP servers for the voice model: {config_path()}")
+        for server in servers.servers:
+            report(server.error is None and bool(server.tools), f"MCP {server.name}", server.error or
+                   f"{server.url}, tools: {', '.join(t['name'] for t in server.tools) or 'none is allowed'}")
         url, headers = ntfy_settings()
         if not url:
             print("  --   ntfy announcements off: no KERYX_NTFY_URL")

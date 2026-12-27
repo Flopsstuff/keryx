@@ -173,6 +173,41 @@ in [`voiceid/`](../voiceid/README.md) and are not in git.
   cosines, pause, the transcript). Guests' voices land there too. `KERYX_VOICEID_LOG` moves it,
   `KERYX_VOICEID_LOG_DAYS` (90) is how long it keeps, `--no-voiceid-log` turns it off.
 
+## MCP servers for the voice model
+
+In [live mode](#live-mode) the voice model can use MCP servers itself, without Hermes: good for what is short and
+simple, such as the lights. The bridge is the client (`keryx_bridge/mcp.py`), over Streamable HTTP only; the model gets
+the tools as plain functions named `server__tool`. The servers are in `~/.config/keryx/mcp.json` (another place:
+`KERYX_MCP_CONFIG`), which is read again when it changes, without a restart:
+
+```json
+{
+  "hue": {
+    "url": "http://127.0.0.1:4830/mcp",
+    "token_env": "HUEMCP_TOKEN",
+    "tools": ["get_home", "set_light", "activate_scene"],
+    "context": ["get_home"],
+    "hint": "The lights at home: on and off, brightness, colour, scenes"
+  }
+}
+```
+
+| Key | What |
+|---|---|
+| `url` | the server's Streamable HTTP endpoint |
+| `token_env` | the name of the setting (in `bridge.env`) with its bearer token; leave it out when it needs none |
+| `tools` | what the model may call, by name or pattern (`set_*`); nothing else is offered, so nothing is without it |
+| `context` | tools called without arguments as every conversation starts; the answers go into the prompt, so that the model knows the names and the state of things. Only tools that change nothing |
+| `hint` | what the server is for, in the prompt |
+| `timeout` | seconds a call may take (10) |
+
+- Whoever talks to the speaker can use these tools, and there is no confirmation: allow only what may go wrong.
+- xAI sees the tools, the calls and the answers (names of rooms, say), but not the addresses and tokens.
+- The servers are asked anew for every conversation, alongside xAI's sign-in. One that does not answer is left out of
+  it, and what it is for goes to Hermes.
+- `keryx-bridge check` tries every server and lists its tools; in the log, `MCP hue: …` tells when one comes or goes,
+  and `xAI ← hue__set_light in 15 ms: …` what a call brought.
+
 ## Live mode
 
 `keryx-bridge run --live` (or `KERYX_LIVE=on`) replaces speech-to-text → Hermes → text-to-speech with one full-duplex
@@ -187,7 +222,9 @@ user stops. Hermes only does the work:
   event for it, so the log cannot show whether it searched. `KERYX_LIVE_LOCATION` tells it where the speaker is, for the
   weather and the like; without it such a question goes to Hermes unless the user names the place. It works on the
   subscription; xAI's API price is $5 per 1000 searches, and whether a subscription is charged is not documented.
-- Anything that needs an action or the user's data the model hands to Hermes with three tools.
+- Tools of [MCP servers](#mcp-servers-for-the-voice-model) you name in a config the model calls itself, through the
+  bridge: the lights, say, in a fraction of a second.
+- Anything else that needs an action or the user's data the model hands to Hermes with three tools.
   `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, as in the chained pipeline, with
   the latest of the spoken conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
   way (that request is dropped and a new one carries the change; with none under way the change starts a task of

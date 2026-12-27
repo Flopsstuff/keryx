@@ -163,7 +163,9 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   Hermes is signed in with (Hermes' own Python mints the client secret; the bridge never touches Hermes' `auth.json`).
   The model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` / `cancel_hermes` (Hermes then
   gets `prompts/live-agent.md`, not `voice.md`), looks up simple current facts with xAI's own `web_search` (run by xAI,
-  no event tells of it), and works the speaker itself, at once: volume, mute, a false wake, the end of the
+  no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself (`keryx_bridge/mcp.py`:
+  the bridge is the client and knows nothing about any one server), and works the speaker itself, at once: volume, mute,
+  a false wake, the end of the
   conversation. Its prompt (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
