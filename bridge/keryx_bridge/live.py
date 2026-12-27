@@ -118,6 +118,16 @@ FALSE_WAKE = function("false_wake",
                       "have confirmed it in a few words.")
 
 
+def web_search(args):
+    """xAI's own web search, in a list, or an empty one. xAI runs it by itself within the response: no call comes
+    here and no event tells of it. The place is for "the weather" and "near me"."""
+    if not args.live_web_search:
+        return []
+    city, _, country = (part.strip() for part in args.live_location.rpartition(","))
+    place = {key: value for key, value in (("city", city), ("country", country)) if value}
+    return [{"type": "web_search", **({"location": place} if place else {})}]
+
+
 def hermes_home(args):
     """The Hermes home the client secret is minted under: --live-hermes-home, else the profile in the Hermes URL
     (…/p/<profile>/v1 → ~/.hermes/profiles/<profile>), else ~/.hermes."""
@@ -447,10 +457,14 @@ class LiveConversation(Conversation):
         tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
                                                  (MUTE, getattr(board, "mute_for", None)),
                                                  (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
+        tools += web_search(self.args)
         prompt = pathlib.Path(self.args.live_prompt).expanduser().read_text().strip()
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
             prompt += f"\n- Volume now: {board.volume} of 100"
+        prompt += f"\n- Web search of your own: {'on' if self.args.live_web_search else 'off'}"
+        if self.args.live_location:
+            prompt += f"\n- Where the speaker is: {self.args.live_location}"
         if lines := services.lines(self.app):
             prompt += "\n- Services connected to the agent:" + "".join(f"\n  - {line}" for line in lines)
         if self.app.voiceid:

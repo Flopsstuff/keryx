@@ -346,6 +346,13 @@ def add_arguments(parser, save_dir):
     parser.add_argument("--live-voice", default=env("KERYX_LIVE_VOICE", ""),
                         help="the realtime voice: eve, ara, rex, sal or leo (default KERYX_LIVE_VOICE, else "
                              "voice.grok_live.voice of the Hermes profile)")
+    parser.add_argument("--no-live-web-search", dest="live_web_search", action="store_false",
+                        default=env("KERYX_LIVE_WEB_SEARCH", "on").lower() not in ("0", "off", "no", "false"),
+                        help="the voice model does not search the web itself, Hermes does "
+                             "(default KERYX_LIVE_WEB_SEARCH, else on)")
+    parser.add_argument("--live-location", default=env("KERYX_LIVE_LOCATION", ""),
+                        help="where the speaker is, \"City, Country\" or just the country, for the weather and other "
+                             "local searches; xAI gets it (default KERYX_LIVE_LOCATION, else not told)")
     parser.add_argument("--live-silence", type=int, default=700,
                         help="ms of silence after which xAI takes the user's turn for finished (default 700)")
     parser.add_argument("--live-threshold", type=float,

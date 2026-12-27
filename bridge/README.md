@@ -182,7 +182,12 @@ itself when a turn is over or the user interrupts (the bridge then stops the boa
 its answer was heard), and answers small talk and general questions in its own voice, about half a second after the
 user stops. Hermes only does the work:
 
-- Anything that needs an action, the user's data or current information the model hands to Hermes with three tools.
+- Simple current facts (the weather, the news, a result, a rate) the model looks up itself with xAI's `web_search`,
+  in two or three seconds instead of a round trip through Hermes. xAI runs the search within the answer and sends no
+  event for it, so the log cannot show whether it searched. `KERYX_LIVE_LOCATION` tells it where the speaker is, for the
+  weather and the like; without it such a question goes to Hermes unless the user names the place. It works on the
+  subscription; xAI's API price is $5 per 1000 searches, and whether a subscription is charged is not documented.
+- Anything that needs an action or the user's data the model hands to Hermes with three tools.
   `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, as in the chained pipeline, with
   the latest of the spoken conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
   way (that request is dropped and a new one carries the change; with none under way the change starts a task of
@@ -233,6 +238,8 @@ second), under the Hermes profile named in `HERMES_URL`, so the bridge and Herme
 | Option | What |
 |---|---|
 | `--live-voice` (`KERYX_LIVE_VOICE`) | eve, ara, rex, sal or leo; default `voice.grok_live.voice` of the Hermes profile |
+| `--no-live-web-search` (`KERYX_LIVE_WEB_SEARCH=off`) | the model does not search the web itself; such questions go to Hermes |
+| `--live-location` (`KERYX_LIVE_LOCATION`) | "City, Country" or just the country, for local searches; it goes to xAI |
 | `--live-silence 700` | ms of silence after which the user's turn is over |
 | `--live-threshold` (`KERYX_LIVE_THRESHOLD`) | how sure xAI's voice detection must be that it hears speech, 0..1 (xAI's default 0.85) |
 | `--live-mic-gain 10` (`KERYX_LIVE_MIC_GAIN`) | dB applied to the microphone on its way to xAI: the board gives ordinary speech at about −33 dBFS, and xAI does not take what is quieter than about −40 for speech. With +10 dB the fake board's speech was heard whole down to −46. Voice ID and the wake check hear the microphone as it is. Keryx's own echo is raised as well |
