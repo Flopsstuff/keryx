@@ -10,7 +10,7 @@ what comes out, never a server's address or token. Nothing here knows what a ser
              "tools": ["get_home", "set_*"],       what the model may call, by name or pattern; nothing else is offered
              "context": ["get_home"],              called without arguments as a conversation starts, for the prompt
              "hint": "The lights at home",         what it is for, for the prompt
-             "timeout": 10}}                       s a call may take
+             "timeout": 10}}                       s an answer may take
 
 Every conversation asks the servers anew while its xAI session is being set up. A server that does not answer is left
 out of that conversation, and what it is for goes to Hermes, as without it.
@@ -29,8 +29,7 @@ from . import __version__
 from .voice import env, log
 
 PROTOCOL = "2025-06-18"
-SETUP_TIMEOUT = 4.0  # s for each request that is not a tool call of the model's
-CALL_TIMEOUT = 10.0  # s for a tool call, unless the config says otherwise
+TIMEOUT = 10.0  # s for an answer, unless the config says otherwise
 CONTEXT_CHARS = 4000  # of one context tool's answer in the prompt
 RESULT_CHARS = 4000  # of a tool call's answer to the model
 DESCRIPTION_CHARS = 1000
@@ -65,7 +64,7 @@ class Server:
         self.allowed = [str(pattern) for pattern in spec.get("tools", [])]
         self.wanted = [str(tool) for tool in spec.get("context", [])]
         self.hint = str(spec.get("hint") or "").strip()
-        self.timeout = float(spec.get("timeout") or CALL_TIMEOUT)
+        self.timeout = float(spec.get("timeout") or TIMEOUT)
         self.tools = []  # as the server lists them, the allowed ones
         self.context = []  # (tool, its answer)
         self.asked_at = None  # when the context was asked for, wall clock
@@ -74,7 +73,7 @@ class Server:
         self.protocol = None  # agreed with the server; None before `initialize`
         self.ids = 0
 
-    async def post(self, http, message, timeout):
+    async def post(self, http, message):
         """One JSON-RPC message; the result of a request, None for a notification."""
         headers = {"Accept": "application/json, text/event-stream"}
         if self.token_env:
@@ -87,7 +86,7 @@ class Server:
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         async with http.post(self.url, json={"jsonrpc": "2.0", **message}, headers=headers,
-                             timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                             timeout=aiohttp.ClientTimeout(total=self.timeout)) as resp:
             if resp.status == 404 and self.session:
                 raise SessionGone("the session is gone")
             if resp.status >= 400:
@@ -122,13 +121,13 @@ class Server:
                         return message
         raise McpError("the stream ended without an answer")
 
-    async def request(self, http, method, params=None, timeout=SETUP_TIMEOUT):
+    async def request(self, http, method, params=None):
         for again in (True, False):
             if self.protocol is None:
                 await self.initialize(http)
             self.ids += 1
             try:
-                return await self.post(http, {"id": self.ids, "method": method, "params": params or {}}, timeout)
+                return await self.post(http, {"id": self.ids, "method": method, "params": params or {}})
             except SessionGone:
                 self.session = self.protocol = None
                 if not again:
@@ -138,14 +137,13 @@ class Server:
         self.ids += 1
         result = await self.post(http, {"id": self.ids, "method": "initialize", "params": {
             "protocolVersion": PROTOCOL, "capabilities": {},
-            "clientInfo": {"name": "keryx-bridge", "version": __version__}}}, SETUP_TIMEOUT)
+            "clientInfo": {"name": "keryx-bridge", "version": __version__}}})
         self.protocol = str(result.get("protocolVersion") or PROTOCOL)
-        await self.post(http, {"method": "notifications/initialized"}, SETUP_TIMEOUT)
+        await self.post(http, {"method": "notifications/initialized"})
 
-    async def call(self, http, tool, arguments, timeout=None):
+    async def call(self, http, tool, arguments):
         """(text, whether it is an error) of a tool call."""
-        result = await self.request(http, "tools/call", {"name": tool, "arguments": arguments},
-                                    timeout or self.timeout)
+        result = await self.request(http, "tools/call", {"name": tool, "arguments": arguments})
         text = "\n".join(str(part.get("text") or "") for part in result.get("content") or []
                          if part.get("type") == "text").strip()
         if not text and result.get("structuredContent") is not None:
@@ -166,7 +164,7 @@ class Server:
             tools = [t for t in tools if any(fnmatch.fnmatchcase(t["name"], pattern) for pattern in self.allowed)]
             asked_at, context = time.time(), []
             for tool in self.wanted:
-                text, failed = await self.call(http, tool, {}, SETUP_TIMEOUT)
+                text, failed = await self.call(http, tool, {})
                 if failed:
                     raise McpError(f"{tool}: {clip(text, 200)}")
                 context.append((tool, clip(text, CONTEXT_CHARS)))
@@ -175,7 +173,7 @@ class Server:
                 AttributeError) as e:
             self.tools, self.context = [], []
             self.session = self.protocol = None  # it may have restarted
-            self.error = str(e) or type(e).__name__
+            self.error = str(e) or f"{type(e).__name__} (timeout {self.timeout:g} s)"
         if before != (self.error, len(self.tools)):
             log(f"MCP {self.name}: " + (f"away, {self.error}" if self.error else
                                         f"{len(self.tools)} tools for the voice model: "

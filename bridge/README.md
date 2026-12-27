@@ -199,7 +199,7 @@ the tools as plain functions named `server__tool`. The servers are in `~/.config
 | `tools` | what the model may call, by name or pattern (`set_*`); nothing else is offered, so nothing is without it |
 | `context` | tools called without arguments as every conversation starts; the answers go into the prompt, so that the model knows the names and the state of things. Only tools that change nothing |
 | `hint` | what the server is for, in the prompt |
-| `timeout` | seconds a call may take (10) |
+| `timeout` | seconds an answer may take (10), also while a conversation starts, which does not wait for it: more for a server that is slow to wake up |
 
 - Whoever talks to the speaker can use these tools, and there is no confirmation: allow only what may go wrong.
 - xAI sees the tools, the calls and the answers (names of rooms, say), but not the addresses and tokens.
