@@ -53,6 +53,17 @@ CONFIG_UAC_TINYUSB_TASK_PRIORITY=20
 CONFIG_UAC_MIC_TASK_PRIORITY=20
 CONFIG_UAC_SPK_TASK_PRIORITY=20
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# TCP receiving, for the music channel (48 kHz mono, 96 KB/s, in real time): the default window of 5760 bytes is
+# 60 ms of music and the default mailbox 6 segments, so that a moment in which the board is busy (a wake: the clip
+# upload, the microphone stream) stopped the sender or lost segments inside the board, and the music with them for
+# a second. 32 segments of window (0.5 s of music; under 64 KB, so no window scaling), a mailbox that holds them
+# even when they come small, selective ACKs for what Wi-Fi does lose, and enough Wi-Fi RX buffers that one socket
+# nobody reads (the answers' channel holding back the bridge) cannot take them all. They are allocated as frames
+# come, in PSRAM first (CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP).
+CONFIG_LWIP_TCP_WND_DEFAULT=46080
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=96
 
 # per-task CPU time for the console's `top`
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y

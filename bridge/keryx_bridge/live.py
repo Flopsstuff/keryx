@@ -9,7 +9,10 @@ chained pipeline), `steer_hermes` changes the task under way (that request is dr
 change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
-ending the conversation. So it does the tools of the MCP servers in the bridge's config (mcp.py), through the bridge.
+ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what
+played as the conversation began), pausing, resuming and skipping it (music_control), playing a Spotify URI on the
+speaker (play_music) and muting the music while it goes on (mute_music). So it does the tools of the MCP servers in
+the bridge's config (mcp.py), through the bridge.
 Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
 The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), not on an API key:
@@ -125,6 +128,31 @@ FALSE_WAKE = function("false_wake",
                       "The user says the speaker woke up by mistake, that nobody called it: marks the wake that "
                       "started this conversation as false, for training the wake word, and stops listening once you "
                       "have confirmed it in a few words.")
+NOW_PLAYING = function("now_playing",
+                       "What music the speaker is playing right now, as far as it is known: whether anything plays "
+                       "and for how long, the title, artist and album, how far into the track it is, the playlist "
+                       "and the program it comes from; or that a track is paused there (\"paused\": true), with "
+                       "nothing sounding. The answer has only what is known.")
+# the music's own controls (music.py): offered when the bridge plays music
+MUSIC = [
+    function("music_control",
+             "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
+             "track or go back to the previous one, turn shuffle on or off. The answer says what came of it and "
+             "which track it is now.",
+             action="One of: pause, resume, next, previous, shuffle_on, shuffle_off."),
+    function("play_music",
+             "Play something from Spotify on this speaker, or add it to the queue: a track, an album, an artist or "
+             "a playlist, by its Spotify URI. You get the URI from Spotify's search or the user's playlists first; "
+             "never make one up.",
+             uri="The Spotify URI: spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or "
+                 "spotify:playlist:<ID>.",
+             when="now to play it at once, in place of what plays; queue to add a track after what plays."),
+    function("mute_music",
+             "Silence the music without stopping it: it goes on playing, unheard, until it is unmuted, and your own "
+             "voice is not affected. For \"выключи звук музыки\", \"приглуши совсем\"; not for pausing "
+             "(music_control), and not the microphone (mute_microphone, which stops the speaker listening).",
+             mute="on to silence the music, off to bring it back."),
+]
 
 
 def web_search(args):
@@ -470,6 +498,8 @@ class LiveConversation(Conversation):
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
             prompt += f"\n- Volume now: {board.volume} of 100"
+        if getattr(board, "music_line", None):
+            prompt += f"\n- Music from the speaker, as this conversation began: {board.music_line()}"
         prompt += f"\n- Web search of your own: {'on' if self.args.live_web_search else 'off'}"
         if self.args.live_location:
             prompt += f"\n- Where the speaker is: {self.args.live_location}"
@@ -491,7 +521,9 @@ class LiveConversation(Conversation):
         board = self.app.board
         tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
                                                  (MUTE, getattr(board, "mute_for", None)),
-                                                 (FALSE_WAKE, getattr(board, "label_wake", None))) if able]
+                                                 (FALSE_WAKE, getattr(board, "label_wake", None)),
+                                                 (NOW_PLAYING, getattr(board, "now_playing", None))) if able]
+        tools += MUSIC if getattr(board, "music_control", None) else []
         tools += web_search(self.args) + servers.functions()
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
@@ -865,6 +897,27 @@ class LiveConversation(Conversation):
         elif name in ("set_volume", "mute_microphone", "false_wake"):
             self.spawn(self.device(name, call_id, arguments, len(words(self.said_now)) >= 2))
             return  # answered when the board has
+        elif name == "now_playing" and getattr(self.app.board, "now_playing", None):
+            self.calling += 1
+            self.spawn(self.music_tool(call_id, name, self.app.board.now_playing()))
+            return  # answered when PipeWire and the player have
+        elif name in ("music_control", "play_music", "mute_music") and getattr(self.app.board, "music_control", None):
+            said = lambda key: str(arguments.get(key) or "").strip().lower()  # noqa: E731
+            if name == "music_control":
+                action, uri = said("action").replace(" ", "_"), None
+                known = action in ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off")
+            elif name == "play_music":
+                action, uri = "queue" if said("when") == "queue" else "play", str(arguments.get("uri") or "").strip()
+                known = True
+            else:
+                action, uri = {"on": "mute", "off": "unmute"}.get(said("mute")), None
+                known = action is not None
+            if known:
+                self.calling += 1
+                self.spawn(self.music_tool(call_id, name, self.app.board.music_control(action, uri)))
+                return  # answered when the player has
+            output = {"error": "action is one of pause, resume, next, previous, shuffle_on, shuffle_off"
+                      if name == "music_control" else "mute is on or off"}
         elif name in servers.offered():
             self.calling += 1
             self.spawn(self.service(name, call_id, arguments))
@@ -913,6 +966,24 @@ class LiveConversation(Conversation):
         await self.send({"type": "conversation.item.create",
                          "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         if not spoke or "error" in output:  # as in tool(): what it said was done was not
+            self.owed = True
+
+    async def music_tool(self, call_id, name, work):
+        """What music plays now, or an order to it (music.py). As with a service's tool, the model speaks once it
+        has the answer. (Not named `playing`: that is whether Keryx's own speech is coming out of the speaker.)"""
+        try:
+            try:
+                output = await work
+            except Exception as e:  # noqa: BLE001 - the model hears that it did not work
+                log(f"ERROR in {name}: {e!r}", self)
+                output = {"error": str(e)[:200]}
+            log(f"xAI ← tool result {json.dumps(output, ensure_ascii=False)[:200]}", self)
+            await self.send({"type": "conversation.item.create",
+                             "item": {"type": "function_call_output", "call_id": call_id,
+                                      "output": json.dumps(output, ensure_ascii=False)}})
+        finally:
+            self.calling -= 1
+        if not self.calling:
             self.owed = True
 
     async def service(self, name, call_id, arguments):

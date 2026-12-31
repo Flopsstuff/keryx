@@ -18,7 +18,7 @@ Hermes' OpenAI-compatible API, turns the reply into speech with xAI TTS and stre
 | `voiceid/` | voice ID: recording the household, speaker embedding models, calibration, the live stand; makes the bundle the bridge's `keryx_bridge/voiceid.py` loads |
 | `tools/` | Mac bench tools: `converse.py` (the bridge pipeline over the board's USB sound card), `listen.py`, the mic-array `dashboard`, `xvf` control client |
 | `cad/` | printed parts (mic hat, encoder knob): Onshape FeatureScript features (`.fs`) and their STLs |
-| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake through a running bridge |
+| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice and work what plays (pause, next, mute…) through a running bridge |
 
 ## Documentation
 
@@ -31,7 +31,7 @@ everything below, and read the relevant one before changing a part:
 | [docs/flashing.md](docs/flashing.md) | putting a release on a board: the XVF3800's I2S firmware, `flash_release.py` / `setup.sh`, checking, pairing, troubleshooting |
 | [docs/building.md](docs/building.md) | ESP-IDF, building, development flashing, the console, versions, releases |
 | [firmware/README.md](firmware/README.md) | every firmware project and component, all console commands, the bridge protocol v1, measurements |
-| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, HTTP control |
+| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, HTTP control, music and Spotify |
 | [wakeword/README.md](wakeword/README.md) | wake word data, training and export to the firmware |
 | [voiceid/README.md](voiceid/README.md) | voice ID: recordings, models, calibration, measurements, deploying to the bridge |
 | [tools/README.md](tools/README.md) | the Mac bench tools, `converse.py` |
@@ -120,9 +120,12 @@ The features must stay bit-exact with training: `components/micro_frontend` (ven
 the FFT must not be swapped, and `components/keryx_wakeword/kww_weights.h` / `include/kww_config.h` are generated
 by `wakeword/export_model.py`, not edited by hand. Vendored components list their local changes in `KERYX.md`.
 
-Internal RAM is the scarce resource (about 27 KB free; the model's weights and state take ~160 KB, Wi-Fi needs its
-RX buffers there): anything large goes to PSRAM, and so do the stacks of tasks that never write flash. `status`
-and `top` show memory and per-core load.
+Internal RAM is the scarce resource (about 58 KB free, 31 KB of it in one piece; the model's weights and state take
+~140 KB, Wi-Fi needs its static RX buffers there): anything large goes to PSRAM (the USB sound card's stream buffers
+too: with them in internal RAM the largest free piece was the 8 KB the OTA task's stack needs, and one more
+allocation stopped updates over Wi-Fi), and so do the stacks of tasks that never write flash. After a change look at
+`internal_largest` in `status`, and try `ota check`: it must not answer `no internal memory for the update task`.
+`status` and `top` show memory and per-core load.
 
 Pairing (Wi-Fi, bridge URL, token, volume) lives in NVS at 0x9000: it survives `flash.sh` and `flash_release.py`,
 but `esptool erase_flash` wipes it. That is why a release is separate images at their offsets, never one merged
@@ -131,7 +134,9 @@ image, and why `partitions.csv` must keep NVS at 0x9000 (then two 3 MB OTA slots
 **Board ⇄ bridge protocol v1** is defined in two places that must change together: `firmware/README.md` ("Bridge
 protocol v1", the `keryx_link` component) and the docstring of `bridge/keryx_bridge/server.py`. JSON text frames for
 control (`hello`/`ready`, `wake`, `listen_stop`, `play_start`/`play_end`/`play_stop`, `played`, `sound`, `volume`,
-`mute`, `stop`, `console`); binary frames for 16 kHz PCM up and 24 or 16 kHz PCM down (the `rate` of `play_start`).
+`mute`, `stop`, `console`, `music_start`/`music_set`/`music_stop`, `music`); binary frames for 16 kHz PCM up and 24
+or 16 kHz PCM down (the `rate` of `play_start`). Music does not go through the WebSocket: on `music_start` the board
+opens a second TCP connection, `GET /keryx/music`, and plays its body (48 kHz mono PCM), mixed with the answers.
 Beside it, at every detection the board POSTs the last 3 s the wake word heard (R) to `/keryx/wake-clip`, which the
 bridge keeps in its wake log (`keryx_bridge/wakelog.py`, `~/.local/share/keryx/wakes`) for training the wake word, and
 has xAI transcribe with the wake phrase as key terms (`keryx_bridge/wakecheck.py`, `KERYX_WAKE_CHECK`): without
@@ -166,7 +171,10 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself (`keryx_bridge/mcp.py`:
   the bridge is the client and knows nothing about any one server), and works the speaker itself, at once: volume, mute,
   a false wake, the end of the
-  conversation. Its prompt (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, whom
+  conversation, and the music: what is playing (`now_playing`), pause, resume, next, previous and shuffle
+  (`music_control`), playing a Spotify URI it found with an MCP server's search (`play_music`), and muting the music
+  while it goes on (`mute_music`, not the microphone's mute). Its prompt
+  (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
   the profile's config changes, never when a conversation starts: `keryx-bridge services`). Hermes' answer is spoken
@@ -189,13 +197,35 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
   code, docs or the prompt;
+- music (`keryx_bridge/music.py`): the bridge runs `pw-record` as a PipeWire sink, `keryx`, and what plays into it
+  goes to the board over the music channel, open only from the first sound until 10 s of silence. The board
+  (`components/keryx_link/keryx_music.c`, a task above the link and clip tasks: a wake's burst of packets fills
+  core 0 for half a second) keeps 1.2 s queued, resamples to its own clock by the queue's level, and
+  turns the music down while a conversation is on, and fades it in at its start and out with the last of its
+  queue. How far and how fast, the music's level and the fade are five settings of the bridge (`KERYX_MUSIC_DUCK`
+  in times, `_ATTACK`, `_RELEASE`, `_GAIN`, `_FADE`) that `music.sh` /
+  `POST /keryx/music-settings` change while music plays (`music_set`), kept in `~/.local/state/keryx/music.json`.
+  Nothing in the bridge's audio pipeline knows of the music: in a conversation the XVF3800's echo cancellation is
+  all that keeps it out of the microphone. What plays the bridge does tell (`Music.now_playing`: the stream linked
+  to the sink from `pw-dump`, title and position from an MPRIS player through `busctl`, or from Spotify's receiver
+  through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there; looked up
+  every 5 s while music plays): to the live model in its prompt and through its tool, to Hermes in "Device status",
+  in `GET /keryx/status`. The same sources take orders (`Music.control`: the model's tools, `music.sh pause`,
+  `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|
+  shuffle|add-to-queue`, no Web API; the bridge asks it before and after, since `ctl` says nothing), an MPRIS player
+  for pause, resume, next and previous. The music's mute is the board's, for any source: `music_set` with a gain
+  nothing is heard at, back to the `gain` setting on unmute; not kept across a restart of the bridge. Spotify
+  itself is not part of the bridge: its receiver (Soloist, a closed binary, playing into the sink) and a
+  third-party MCP server for search are set up by hand as confined systemd user units (`bridge/spotify/`,
+  bridge/README.md "Spotify"); their keys, tokens and device ids live only in untracked files
+  (`~/.config/keryx/spotify.env`, `mcp.json`);
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,
   `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the bridge restarts),
   `POST /keryx/console` (a safe set of console commands, checked on the board), `POST /keryx/end`,
   `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log; Hermes labels a false wake with `wake_label.sh`
-  when told, as the prompt asks).
+  when told, as the prompt asks), `GET`/`POST /keryx/music-settings`, `POST /keryx/music-control`.
 
 Hermes is reached only through its API server (`/v1/chat/completions`, streamed, with `hermes.tool.progress`
 events); per-request options go in `model_options`. Latency is dominated by Hermes' agent loop, not by the audio

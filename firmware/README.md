@@ -236,6 +236,37 @@ are PCM16 little-endian mono.
 | board → bridge | `{"type":"stop"}` | the stop button: end the conversation — the bridge stops the answer (`play_stop`) and the stream (`listen_stop`) |
 | bridge → board | `{"type":"console","id":7,"line":"ring brightness"}` | run a console line, if it is in the safe set |
 | board → bridge | `{"type":"console","id":7,"output":"ok ring brightness …\n"}` | what it printed (`error not allowed over Wi-Fi …` otherwise) |
+| bridge → board | `{"type":"music_start","rate":48000,"gain_db":-6,"duck_db":12,"attack_ms":30,"release_ms":400,"fade_ms":200}` | music is playing: open the music channel (below), with these settings (each optional: one that is missing stays as it was). Only to a board whose `hello` had `"music"` |
+| bridge → board | `{"type":"music_set","duck_db":9.5}` | any of those five settings, at any time: they act at once, also on music that is playing. A `hello` with `"music":2` or more takes it |
+| bridge → board | `{"type":"music_stop"}` | close it: what is queued fades out over `fade_ms`, the rest is dropped |
+| board → bridge | `{"type":"music","open":true,"playing":true,"buffered_ms":1180,"low_ms":940,"ppm":-35,"ran_dry":0,"skipped_ms":0,"bytes":…}` | every 10 s while the channel is open, and once with `"open":false,"ended":"…"` when it has closed, also when it failed at once (the bridge asks again on that report, unless it ended as `"stopped"`) |
+
+**The music channel** (`components/keryx_link/keryx_music.c`) is a second TCP connection, open only while music
+plays: on `music_start` the board sends `GET <bridge path>/music` (HTTP/1.0, `Authorization: Bearer <token>`) to the
+bridge's host and port and plays the body as it comes, 48 kHz mono PCM16 LE in real time, until `music_stop`, the
+end of the body or the loss of the WebSocket. It is mixed with the answers and the board's sounds, at `gain_db`
+against full scale, and `duck_db` lower while the microphone streams or an answer plays: down in about `attack_ms`,
+back up in about `release_ms` (0: at once). The music never starts or ends with a cut: it fades in over `fade_ms`
+when it starts or resumes, and out over the last `fade_ms` (600 ms at most) of what is queued, whatever made that
+the last (the player stopped or paused, the audio came late, `music_stop`), coming back as smoothly if the queue
+fills again in time; if audio goes on coming but the queue stays that short for 500 ms, the music goes out and
+1.2 s are queued anew. A sound shorter than twice the fade does not reach its full level. The five come with
+`music_start` and `music_set`, move smoothly (a new level is reached in ~50 ms) and stay until the next change;
+after a restart they are 0 dB, 12 dB, 30 ms, 400 ms and 200 ms.
+The board starts once 1.2 s are queued (or, for something shorter, once nothing more has come for 300 ms) and keeps
+that much: Wi-Fi stalls for up to a second now and then. The bridge's clock is not the XVF3800's, so the music is
+resampled (four-point Hermite) by a ratio within ±0.2 % that follows the queue's 10 s average; more than 2.5 s
+queued is skipped down to the target. Wi-Fi power save stays off while the channel is open. A second connection
+costs under 1 KB of internal RAM (lwIP's buffers go to PSRAM), measured with a conversation running beside it.
+The music task runs at priority 6, above the link task (5) and the clip task (4): at a wake those send the
+preroll and the wake clip, some hundred packets, which fills core 0 for half a second and more (measured: Wi-Fi
+35 %, lwIP 27 %, the link task 25 %), and a task below them does not run for as long. At priority 4 the music task
+did not read its socket for 0.3–0.5 s at every wake and the queue fell from 1.2 s to 0.55–0.8 s (once, with the
+clip of a real wake, to nothing); now it stays above 1 s. What does wait longer is the wake clip (up to ~0.9 s
+with music playing), and with it the wake check.
+The TCP receive window is 46 KB (`CONFIG_LWIP_TCP_WND_DEFAULT`, 0.5 s of music; lwIP's default of 5760 bytes is
+60 ms) with a mailbox of 64 segments and selective ACKs: with the small window a moment in which the board did not
+read stopped the bridge's sending for as long, and the music fell behind by more than the moment itself.
 
 Beside the WebSocket, at every detection of the wake word (not a wake from the console or the button) the board sends
 `POST <bridge URL with http instead of ws>/wake-clip` with `Authorization: Bearer <token>`, `X-Keryx-Score` and the

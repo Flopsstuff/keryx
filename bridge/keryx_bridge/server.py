@@ -16,6 +16,9 @@ board → bridge
   {"type":"stop"}                                  the stop button: end the conversation (the answer stops, then
                                                    listen_stop); nothing to do when there is none
   {"type":"console","id":N,"output":"…"}           what a console line printed (the answer to the one below)
+  {"type":"music","open":true,"buffered_ms":N,…}   how the music channel is doing, every 10 s while it is open, and
+                                                   once that it has closed ("open":false,"ended":"…"); a firmware
+                                                   that plays music says "music":1 in its hello
 bridge → board
   {"type":"ready"}                                 the answer to a good hello
   {"type":"listen_stop"}                           stop streaming the microphone
@@ -28,15 +31,29 @@ bridge → board
                                                    goes on); without "value" a query
   {"type":"console","id":N,"line":"…"}             run a line of the board's serial console; the board allows only
                                                    a safe set (status, ring, volume, … — not set, erase, reboot)
+  {"type":"music_start","rate":48000,"gain_db":-6,"duck_db":12,"attack_ms":30,"release_ms":400,"fade_ms":200}
+                                                   music plays (music.py): the board then connects a second time,
+                                                   GET <path>/music with the token, and gets it as the body: 48 kHz
+                                                   mono PCM16 LE in real time, mixed with the answers at gain_db,
+                                                   duck_db lower during a conversation (down in attack_ms, back in
+                                                   release_ms), fading in at its start and out at its end (fade_ms)
+  {"type":"music_set","duck_db":12,…}              any of those five settings, at any time: they act at once
+  {"type":"music_stop"}                            the music is over: close that connection
 
-HTTP control on the same port, with the same token as `Authorization: Bearer …`: GET <path>/status;
+HTTP control on the same port, with the same token as `Authorization: Bearer …`: GET <path>/status (with "music",
+whether any plays, and "now_playing", what it is as far as that is known: music.py);
 POST <path>/volume with {"value": 0..100} or {"delta": n}, which answers with the volume the board reports back;
 POST <path>/say with {"text": "…"} and optionally {"volume": 0..100} or {"volume_delta": ±n}, which says it on the
 board (at that volume, or that far from the board's, on the board's scale) and answers once it has been played;
 POST <path>/mute with {"value": true|false} and optionally {"for": seconds}, after which the bridge unmutes;
 POST <path>/console with {"line": "…"}, which runs it on the board's console and answers with what it printed;
 POST <path>/end, optionally with {"now": true}, which ends the conversation without waiting for silence: once the
-answer in progress has been played, or at once with "now" (as the stop button does).
+answer in progress has been played, or at once with "now" (as the stop button does);
+GET <path>/music-settings, the music's five settings (and "muted"), and POST <path>/music-settings with any of
+{"duck": times, "attack": ms, "release": ms, "gain": dB, "fade": ms}, which changes them at once and for good;
+POST <path>/music-control with {"action": "pause"|"resume"|"next"|"previous"|"shuffle_on"|"shuffle_off"|"mute"|
+"unmute"}, or {"action": "play"|"queue", "uri": "spotify:…"}, an order to what plays, or the music's mute on the
+board, answered with what came of it (music.py).
 
 Wake log (wakelog.py): at every detection of the wake word the board POSTs <path>/wake-clip with the token, the
 header X-Keryx-Score and the last 3 s the wake word heard as the body (16 kHz mono PCM16 LE, the ASR beam), beside
@@ -69,6 +86,7 @@ from aiohttp import web
 
 from .announce import Announcer
 from .mcp import servers
+from .music import Music
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, speakable, untagged
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
@@ -145,6 +163,7 @@ class Link:
         self.ws = None
         self.id = None
         self.firmware = None
+        self.music = False  # the firmware plays music (music.py): "music" in its hello
         self.volume = None  # 0..100 as the board last reported it
         self.volume_changed = asyncio.Event()
         self.muted = None  # the microphone, as the board last reported it
@@ -155,6 +174,9 @@ class Link:
         # what the bridge can do besides: the live voice model's own controls (live.py), set by the Bridge
         self.mute_for = None  # async (value, seconds or None) -> the state the board reports
         self.label_wake = None  # async (label) -> the wake it labelled, or None
+        self.now_playing = None  # async () -> what music plays, as far as it is known (music.py)
+        self.music_line = None  # () -> the same as one line for a prompt
+        self.music_control = None  # async (action, uri) -> what came of an order to the music, or of muting it
 
     async def send(self, message, conversation=None):
         if self.ws is None or self.ws.closed:
@@ -183,7 +205,9 @@ class Link:
                 until = (f" until {time.strftime('%H:%M', time.localtime(self.muted_until))}"
                          if self.muted and self.muted_until else "")
                 lines.append(f"microphone: {'muted' + until if self.muted else 'on'}")
-        return lines + BRIDGE_LINES
+        # after the lines that never change, so that those stay the same from one request to the next
+        return lines + BRIDGE_LINES + ([f"music playing from this speaker now: {self.music_line()}"]
+                                       if self.ws is not None and self.music and self.music_line is not None else [])
 
     async def set_mute(self, value):
         """Mutes or unmutes the microphone; returns the state the board reports back, or None after 2 s."""
@@ -328,6 +352,10 @@ class Bridge:
         self.wakelog = WakeLog(args.wakes) if args.wakes else None
         log(f"wake log: {self.wakelog.folder if self.wakelog else 'off'}")
         self.link.mute_for = self.mute
+        self.music = Music(self.link, self.authorized)
+        if self.music.command is not None:
+            self.link.now_playing, self.link.music_line = self.music.now_playing, self.music.line
+            self.link.music_control = self.music.control
         if self.wakelog is not None:
             self.link.label_wake = lambda label: asyncio.to_thread(self.wakelog.label, label, None)
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
@@ -371,10 +399,12 @@ class Bridge:
         self.link.ws, self.link.id = ws, hello.get("id", "?")
         self.link.firmware, self.link.volume = hello.get("firmware"), hello.get("volume")
         self.link.muted = hello.get("muted")
+        self.link.music = bool(hello.get("music"))
         await ws.send_str(json.dumps({"type": "ready"}))
         log(f"board {self.link.id} ready: firmware {hello.get('firmware', '?')!r}, volume {self.link.volume}, "
             f"muted {self.link.muted}, from {peer}")
         self.resume_timed_mute()
+        self.music.on_board()
         if hello.get("saved_log"):
             self.saved_log_task = asyncio.create_task(self.fetch_saved_log())
         try:
@@ -409,6 +439,8 @@ class Bridge:
                                   "firmware": self.link.firmware, "volume": self.link.volume,
                                   "muted": self.link.muted, "muted_until": self.link.muted_until,
                                   "conversation": not self.assistant.idle(),
+                                  "music": self.music.sounding,
+                                  "now_playing": await self.music.now_playing(),
                                   "hermes_session": self.assistant.session_id,
                                   "hermes_idle_s": round(time.time() - self.assistant.last_active)})
 
@@ -791,6 +823,8 @@ class Bridge:
             output = str(message.get("output", ""))
             log(f"board → console: {output.strip().splitlines()[-1] if output.strip() else '(nothing)'}", conv)
             self.link.on_console(message.get("id"), output)
+        elif kind == "music":
+            self.music.on_report(message)
         elif kind == "stop":
             if conv is not None and getattr(conv, "task", None):
                 log("board → stop button: conversation ended", conv)
@@ -841,6 +875,10 @@ async def serve(args):
         app.router.add_post(args.path + "/wake-clip", bridge.http_wake_clip)
         app.router.add_get(args.path + "/wakes", bridge.http_wakes)
         app.router.add_post(args.path + "/wake-label", bridge.http_wake_label)
+        app.router.add_get(args.path + "/music", bridge.music.http_stream)
+        app.router.add_get(args.path + "/music-settings", bridge.music.http_settings)
+        app.router.add_post(args.path + "/music-settings", bridge.music.http_settings)
+        app.router.add_post(args.path + "/music-control", bridge.music.http_control)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
@@ -848,8 +886,10 @@ async def serve(args):
         if args.live:
             servers.refresh(session)  # so that the log tells at once which of them answer
         announcer = asyncio.create_task(Announcer(bridge, session).run())
+        music = asyncio.create_task(bridge.music.run())
         try:
             await bridge.assistant.heartbeat(bridge.status)
         finally:
             announcer.cancel()
+            music.cancel()
             await runner.cleanup()
