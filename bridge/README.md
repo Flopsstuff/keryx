@@ -434,11 +434,88 @@ from `./music.sh` and from `POST /keryx/music-control`:
   `{"error": "…"}`. What plays from anything else (`pw-play`) cannot be worked: the answer says so.
 - Finding music is not the receiver's job: the model searches Spotify with the tools of an MCP server
   ([MCP servers for the voice model](#mcp-servers-for-the-voice-model): `search`, the user's playlists and saved
-  tracks are enough) and gives the URI to `play_music`.
+  tracks are enough) and gives the URI to `play_music`. [Spotify](#spotify) below says how the receiver and that
+  server are set up.
 - The mute is the speaker's, not the player's: it works for whatever plays, leaves Spotify's own volume where the
   user put it, and comes back at the `gain` setting, also one changed meanwhile. Keryx's voice is not affected.
   It lasts until `unmute`, until new music is asked for with `play`, or until the bridge restarts; while it is on,
   `now_playing`, the prompt's line and the answers to orders say `muted`.
+
+## Spotify
+
+Spotify on the speaker is three pieces on the bridge's machine, none of them part of the bridge and none installed
+by `install.sh`; what follows is how it was set up on a Raspberry Pi 5 (Debian 13, no root needed):
+
+| Piece | What it is | What it does here |
+|---|---|---|
+| the receiver | [Soloist](https://github.com/spotify/soloist), Spotify's own headless Connect client (a closed binary; Linux aarch64) | appears in Spotify as the device "Keryx" and plays into the PipeWire sink `keryx`, so into the [music](#music) channel; the bridge works it over its local control (`soloist ctl …`) |
+| the search | [`mcp-server-spotify`](https://github.com/llyfn/spotify-mcp), a third-party MCP server over Spotify's Web API, on `127.0.0.1` | gives the live voice model `search` and the user's playlists and saved tracks ([MCP servers](#mcp-servers-for-the-voice-model)) |
+| a developer app | made by the account's owner in Spotify's developer dashboard | the Client ID and Secret the MCP server logs in with |
+
+So "включи …" is the model's `spotify__search` (Web API, through the MCP server), then its own `play_music` with the
+URI (the receiver, locally); pause, next and the rest never leave the machine.
+
+**Setting it up**
+
+1. A Spotify Premium account. In the [developer dashboard](https://developer.spotify.com/dashboard) create an app
+   with the Redirect URI `http://127.0.0.1:8888/callback` (not `localhost`) and note its Client ID and Client Secret;
+   there too generate a *Spotify Soloist API Key*, which is personal to the account that will play.
+2. The receiver: download Soloist for Linux aarch64 (its repository says where), unpack it into
+   `~/.local/opt/soloist/`, put [`spotify/wait-sink.sh`](spotify/wait-sink.sh) beside it, and save the key:
+   `echo "$KEY" | ~/.local/opt/soloist/soloist setup-api-key`. Install
+   [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit. Then, once, pick the
+   device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that session in
+   `~/.local/share/soloist` and logs in by itself from then on.
+3. The MCP server: `python3 -m venv ~/.local/share/spotify-mcp/venv`, then install `mcp-server-spotify` into it,
+   pinned to a version whose code you have read (0.5.0 here: it talks only to `accounts.spotify.com` and
+   `api.spotify.com` and keeps its tokens in `~/.spotify-mcp/`). Its settings go to `~/.config/keryx/spotify.env`
+   (mode 600): `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI` (the one above),
+   `SPOTIFY_MCP_TRANSPORT=streamable-http`, `SPOTIFY_MCP_HOST=127.0.0.1`, `SPOTIFY_MCP_PORT=8767` and
+   `SPOTIFY_MCP_AUTH_TOKEN`, a long random string of your own (32 characters or more). Log in once with
+   `mcp-server-spotify auth` (with those settings in its environment): it prints Spotify's login address and waits
+   for the answer on its own port 8888, so from another computer open the address in a browser there with
+   `ssh -L 8888:127.0.0.1:8888 <the bridge's machine>` running. Install
+   [`spotify/keryx-spotify-mcp.service`](spotify/keryx-spotify-mcp.service).
+4. The bridge: the same `SPOTIFY_MCP_AUTH_TOKEN` into `bridge.env` (the bridge reads it when it starts), and the
+   server into `~/.config/keryx/mcp.json`, beside the others:
+
+```json
+{
+  "spotify": {
+    "url": "http://127.0.0.1:8767/mcp",
+    "token_env": "SPOTIFY_MCP_AUTH_TOKEN",
+    "tools": ["search", "get_my_playlists", "get_saved_tracks"],
+    "hint": "Spotify, the household's music: here you find it, and your own tools play it. search answers with IDs; a URI is spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or spotify:playlist:<ID>. To play what you found call your own play_music with the URI, in the same turn. Pause, resume, next, previous and shuffle are your own music_control, what plays is now_playing, how loud it is your volume tool."
+  }
+}
+```
+
+   The server has some fifty tools; the model gets these three, because playing, pausing and skipping are its own
+   tools, quicker and without a device to choose. `keryx-bridge check` should then say `ok MCP spotify`.
+
+**Worth knowing**
+
+- Spotify Premium is needed: for the Soloist API key and for playing.
+- A build of the receiver stops working after 90 days (it exits with status 10, and the unit then does not restart
+  it): download the current one into the same place. The MCP server's login lasts about six months (Spotify's
+  limit on its refresh token), then `mcp-server-spotify auth` again.
+- The receiver's unit is part of `keryx-bridge.service`, since the sink is the bridge's: restarting the bridge
+  restarts the receiver, which then is not Spotify's active device until something is played on it (`play_music`,
+  `./music.sh resume`, or the Spotify app), and its own volume is back at the unit's `--initial-volume`.
+- The volume in the Spotify app is the receiver's own, a factor on Spotify's music before it reaches the speaker;
+  the speaker's volume, the knob and `set_volume`, acts on everything. Keep Spotify's at 100.
+- Spotify's [developer policy](https://developer.spotify.com/policy) restricts apps that let a user control Spotify
+  by voice: this is a personal setup at its owner's risk, and Spotify may revoke the app's Client ID.
+
+**Confinement.** Both units are sandboxed with what systemd gives a user unit without root, because the receiver is
+a closed binary and a user service otherwise has the user's whole account: an empty root file system with only the
+system's libraries, the program's own files and state, and (for the receiver) the PipeWire socket bound into it, so
+no home directory, no Docker, D-Bus or systemd sockets, no ssh agent; a PID namespace of its own and no `ptrace`,
+so no other process's memory or environment; a clean environment; no devices. The comments in the unit files say
+what each line closes and what was tried. What it cannot close: the network (the receiver streams from Spotify and
+listens for the app; a user unit cannot filter addresses), and PipeWire, through which a client can record what
+plays on that machine (music only: the board's microphone reaches the bridge over the network, not through
+PipeWire).
 
 ## HTTP control
 

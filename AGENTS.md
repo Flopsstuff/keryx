@@ -31,7 +31,7 @@ everything below, and read the relevant one before changing a part:
 | [docs/flashing.md](docs/flashing.md) | putting a release on a board: the XVF3800's I2S firmware, `flash_release.py` / `setup.sh`, checking, pairing, troubleshooting |
 | [docs/building.md](docs/building.md) | ESP-IDF, building, development flashing, the console, versions, releases |
 | [firmware/README.md](firmware/README.md) | every firmware project and component, all console commands, the bridge protocol v1, measurements |
-| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, HTTP control |
+| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, HTTP control, music and Spotify |
 | [wakeword/README.md](wakeword/README.md) | wake word data, training and export to the firmware |
 | [voiceid/README.md](voiceid/README.md) | voice ID: recordings, models, calibration, measurements, deploying to the bridge |
 | [tools/README.md](tools/README.md) | the Mac bench tools, `converse.py` |
@@ -214,7 +214,11 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|
   shuffle|add-to-queue`, no Web API; the bridge asks it before and after, since `ctl` says nothing), an MPRIS player
   for pause, resume, next and previous. The music's mute is the board's, for any source: `music_set` with a gain
-  nothing is heard at, back to the `gain` setting on unmute; not kept across a restart of the bridge;
+  nothing is heard at, back to the `gain` setting on unmute; not kept across a restart of the bridge. Spotify
+  itself is not part of the bridge: its receiver (Soloist, a closed binary, playing into the sink) and a
+  third-party MCP server for search are set up by hand as confined systemd user units (`bridge/spotify/`,
+  bridge/README.md "Spotify"); their keys, tokens and device ids live only in untracked files
+  (`~/.config/keryx/spotify.env`, `mcp.json`);
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,

@@ -1,0 +1,111 @@
+# Spotify's Connect receiver (Soloist) for Keryx as a systemd user service, confined: an example, as it runs on a
+# Raspberry Pi 5 (Debian 13, systemd 257) without root. See bridge/README.md, "Spotify".
+# Soloist is a closed binary: it should play audio and be controlled by the bridge, and see nothing else of the
+# machine. Every option below was tried there in a transient user unit: the comments say what each one closes.
+# What stays open is listed at the end.
+#
+# It expects the receiver in ~/.local/opt/soloist (the binary, and wait-sink.sh from this folder), its API key
+# saved with `soloist setup-api-key`, and the bridge on the same machine. To install: copy this file to
+# ~/.config/systemd/user/, then `systemctl --user daemon-reload` and `systemctl --user enable --now keryx-soloist`.
+
+[Unit]
+Description=Spotify Soloist: Spotify Connect receiver "Keryx" playing into the bridge's PipeWire sink keryx (confined)
+# the sink exists only while the bridge runs (it is the bridge's pw-record), so this unit follows its restarts
+After=pipewire.service keryx-bridge.service
+PartOf=keryx-bridge.service
+# the PipeWire socket is bound into the sandbox as the file it is now: a restarted PipeWire makes a new one
+PartOf=pipewire.service
+
+[Service]
+Type=simple
+# a clean environment: the user manager's own may carry secrets (API tokens exported in ~/.profile, SSH_AUTH_SOCK,
+# DBUS_SESSION_BUS_ADDRESS, XAUTHORITY) that every user service inherits otherwise
+ExecStartPre=/usr/bin/env -i HOME=%h XDG_RUNTIME_DIR=%t PATH=/usr/bin:/bin %h/.local/opt/soloist/wait-sink.sh
+ExecStart=/usr/bin/env -i HOME=%h XDG_RUNTIME_DIR=%t PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    %h/.local/opt/soloist/soloist --device-name Keryx --audio-device keryx --initial-volume 100 --ws 127.0.0.1:8768
+Restart=on-failure
+RestartSec=10
+# 10: the build is older than 90 days and must be replaced (download again into ~/.local/opt/soloist)
+RestartPreventExitStatus=10
+
+# --- The file system: an empty root, and only what the receiver needs put into it -------------------------------
+# Hides the whole home directory (~/.ssh, ~/.config/keryx, ~/.hermes, ~/keryx, ~/.local/share/keryx,
+# ~/.spotify-mcp, browser profiles, shell history), /var, /boot, /media, /opt, and all of /run: the Docker socket
+# (for a user in the docker group that is root), the system D-Bus and the sockets of whatever else runs there.
+TemporaryFileSystem=/:ro
+# the system's programs and libraries, read-only (the binary is static but for libc and the PipeWire client)
+BindReadOnlyPaths=/usr /bin /sbin /lib
+# name resolution and TLS: nothing else of /etc (no passwd, no NetworkManager connections, no ssh host keys)
+BindReadOnlyPaths=/etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/ssl /etc/ca-certificates /etc/ld.so.cache
+BindReadOnlyPaths=-/etc/localtime -/etc/pipewire -/etc/alternatives
+# its own program (read-only) and its own state and cache (writable): the only parts of the home it sees
+BindReadOnlyPaths=%h/.local/opt/soloist
+BindPaths=%h/.local/share/soloist %h/.cache/soloist
+# of the runtime directory only the PipeWire socket: not the session D-Bus and not systemd's own socket (through
+# either a process could start any program outside this sandbox), not the ssh agent, gnupg or the keyring
+BindPaths=%t/pipewire-0
+# private /tmp and /var/tmp, an empty /dev/shm (other programs' shared memory files live there)
+PrivateTmp=yes
+TemporaryFileSystem=/dev/shm:mode=0700
+# /dev with null, zero, random and the like only: no sound cards, cameras, input devices, serial ports, GPIO, I2C
+PrivateDevices=yes
+# hardware identity and the rest of /sys (the board's serial number, the network cards); the CPU list stays
+InaccessiblePaths=/sys/firmware /sys/class /sys/bus /sys/block /sys/dev /sys/fs /sys/kernel /sys/module /sys/power
+InaccessiblePaths=/sys/devices/platform /sys/devices/virtual
+
+# --- Other processes: none visible, none traceable -------------------------------------------------------------
+# a PID namespace of its own: /proc shows only this service, so no /proc/<pid>/environ, cmdline, maps or mem of
+# the bridge, Hermes or anything else (without it every process is visible, and where the kernel has no Yama any
+# process of the same user can attach to another with ptrace and read its memory)
+PrivatePIDs=yes
+ProtectProc=invisible
+ProcSubset=pid
+# and the system calls for reading another process's memory are refused outright, with the rest of the calls a
+# network service has no use for (mount, kexec, module loading, raw I/O, …)
+SystemCallFilter=@system-service
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev
+SystemCallArchitectures=native
+# System V IPC and POSIX message queues are shared with the whole machine (PrivateIPC= needs privileges a
+# user unit does not have here: tried), so the calls themselves are refused
+SystemCallFilter=~shmget shmat shmdt shmctl msgget msgsnd msgrcv msgctl semget semop semctl semtimedop
+SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr
+# a refused call fails with EPERM instead of killing the program: a black box should survive asking
+SystemCallErrorNumber=EPERM
+# the kernel keyring of the session is not shared
+KeyringMode=private
+
+# --- Privileges ---------------------------------------------------------------------------------------------------
+# (all of the above already puts the service into a user namespace of its own)
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# sockets: IP and Unix only (Unix for PipeWire, netlink for the resolver and interface lists): no raw packets,
+# no Bluetooth
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# no core dumps (they would hold the account's session keys)
+LimitCORE=0
+UMask=0077
+# not MemoryDenyWriteExecute=yes: the binary dies with SIGSEGV right after logging in (tried)
+
+# --- What this does NOT close -----------------------------------------------------------------------------------
+# - The network, on purpose: it streams from Spotify. It can reach any host on the internet and on the home
+#   network, and listens for the Spotify app (a TCP port on all interfaces, mDNS on UDP 5353). A user unit cannot
+#   filter addresses here: IPAddressDeny= is accepted and does nothing (tried). Its control port 127.0.0.1:8768
+#   answers any program on this machine.
+# - PipeWire: through the socket it sees every audio node and client on the Pi and can record what plays here
+#   (tried: a sink's monitor can be captured). That is music only: this machine has no microphone, and the board's
+#   microphone comes to the bridge over the network, not through PipeWire.
+# - The X server's abstract socket (@/tmp/.X11-unix/X0) stays reachable, since the network namespace is shared;
+#   without ~/.Xauthority, which is hidden, it cannot authenticate.
+# - Whatever it keeps in its own state directory, and whatever it sends to Spotify about itself (it has a crash
+#   reporter).
+
+[Install]
+WantedBy=default.target

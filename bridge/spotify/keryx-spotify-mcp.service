@@ -1,0 +1,73 @@
+# The Spotify MCP server for Keryx as a systemd user service, confined: an example, as it runs on a Raspberry Pi 5
+# (Debian 13, systemd 257) without root. See bridge/README.md, "Spotify".
+# The server is open source and its code was read, but it holds the account's OAuth tokens and pulls in third-party
+# Python packages, so it gets the same treatment as the receiver: its own files, the network, nothing else. The
+# options are those of keryx-soloist.service, where each is explained.
+#
+# It expects the server in a virtual environment at ~/.local/share/spotify-mcp/venv and its settings in
+# ~/.config/keryx/spotify.env (mode 600): SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
+# SPOTIFY_MCP_TRANSPORT=streamable-http, SPOTIFY_MCP_HOST=127.0.0.1, SPOTIFY_MCP_PORT=8767, SPOTIFY_MCP_AUTH_TOKEN.
+
+[Unit]
+Description=Spotify MCP server for Keryx (llyfn/spotify-mcp 0.5.0, streamable HTTP on 127.0.0.1:8767) (confined)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# read by systemd before the sandbox is set up: the file itself is not visible inside
+EnvironmentFile=%h/.config/keryx/spotify.env
+ExecStart=%h/.local/share/spotify-mcp/venv/bin/mcp-server-spotify
+Restart=on-failure
+RestartSec=5
+# what the user manager's own environment holds and every user service inherits otherwise: add the names of any
+# secrets of yours that `systemctl --user show-environment` lists (API tokens exported in ~/.profile, say)
+UnsetEnvironment=SSH_AUTH_SOCK DBUS_SESSION_BUS_ADDRESS XAUTHORITY
+UnsetEnvironment=DISPLAY GPG_AGENT_INFO DESKTOP_SESSION GDMSESSION XDG_GREETER_DATA_DIR XDG_RUNTIME_DIR
+
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/usr /bin /sbin /lib
+BindReadOnlyPaths=/etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/ssl /etc/ca-certificates /etc/ld.so.cache
+BindReadOnlyPaths=-/etc/localtime -/etc/alternatives -/etc/python3.13 -/etc/mime.types
+# its virtual environment (read-only) and the tokens (writable: it refreshes them)
+BindReadOnlyPaths=%h/.local/share/spotify-mcp
+BindPaths=%h/.spotify-mcp
+PrivateTmp=yes
+TemporaryFileSystem=/dev/shm:mode=0700
+PrivateDevices=yes
+InaccessiblePaths=/sys/firmware /sys/class /sys/bus /sys/block /sys/dev /sys/fs /sys/kernel /sys/module /sys/power
+InaccessiblePaths=/sys/devices/platform /sys/devices/virtual
+
+PrivatePIDs=yes
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallFilter=@system-service
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev
+SystemCallArchitectures=native
+# System V IPC and POSIX message queues are shared with the whole machine (PrivateIPC= needs privileges a
+# user unit does not have here: tried), so the calls themselves are refused
+SystemCallFilter=~shmget shmat shmdt shmctl msgget msgsnd msgrcv msgctl semget semop semctl semtimedop
+SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr
+# a refused call fails with EPERM instead of killing the program: a black box should survive asking
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitCORE=0
+UMask=0077
+
+# Not closed: the network (it must reach accounts.spotify.com and api.spotify.com, and a user unit cannot filter
+# addresses here); its port 127.0.0.1:8767 answers any program on this machine that has the bearer token.
+
+[Install]
+WantedBy=default.target
