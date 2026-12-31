@@ -1470,8 +1470,10 @@ void app_main(void)
     // printed whenever a host opens the serial port: the start-up log is long gone by then
     snprintf(banner, sizeof(banner), "Keryx %s: last reset %s, wake word threshold %.2f, esp-dsp decimator check %d "
              "(0 or 1 is fine)", keryx_net_id(), reset_reason(), KWW_THRESHOLD, kww_decimate_self_check());
-    mic_buffer = xStreamBufferCreate(MIC_BUFFER_MS * MS_BYTES, 1);
-    play_buffer = xStreamBufferCreate(PLAY_BUFFER_MS * MS_BYTES, 1);
+    // in PSRAM: 38 KB together, which internal RAM cannot spare (the OTA task needs 8 KB of it in one piece). Only
+    // tasks touch them (capture, playback, the USB microphone and speaker tasks), never an interrupt
+    mic_buffer = xStreamBufferCreateWithCaps(MIC_BUFFER_MS * MS_BYTES, 1, MALLOC_CAP_SPIRAM);
+    play_buffer = xStreamBufferCreateWithCaps(PLAY_BUFFER_MS * MS_BYTES, 1, MALLOC_CAP_SPIRAM);
     ESP_ERROR_CHECK(mic_buffer == NULL || play_buffer == NULL ? ESP_ERR_NO_MEM : ESP_OK);
 
     i2s_start();

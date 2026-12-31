@@ -7,6 +7,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_log.h"
@@ -187,9 +188,11 @@ static void ota_task(void *arg)
     vTaskDelete(NULL);
 }
 
+// Starts the task for a check or an update; when it cannot, prints the `error` line that says why.
 static bool start_job(job_t what, const char *url, bool force)
 {
     if (busy) {
+        keryx_console_printf("error an update is running\n");
         return false;
     }
     busy = true;
@@ -198,6 +201,10 @@ static bool start_job(job_t what, const char *url, bool force)
     strlcpy(job_url, url ? url : "", sizeof(job_url));
     if (xTaskCreatePinnedToCore(ota_task, "ota", TASK_STACK, NULL, 4, NULL, 0) != pdPASS) {
         busy = false;
+        // the stack must be one piece of internal RAM: free memory in smaller pieces does not help
+        keryx_console_printf("error no internal memory for the update task: its stack is %d bytes in one piece, "
+                             "the largest free one is %u\n", TASK_STACK,
+                             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         return false;
     }
     return true;
@@ -251,8 +258,11 @@ bool keryx_ota_command(const char *cmd)
         }
         keryx_console_printf("ok\n");
     } else if (strcmp(cmd, "ota check") == 0) {
-        if (check_done == NULL || !start_job(JOB_CHECK, NULL, false)) {
-            keryx_console_printf("error an update is running\n");
+        if (check_done == NULL) {
+            keryx_console_printf("error the update component did not start\n");
+            return true;
+        }
+        if (!start_job(JOB_CHECK, NULL, false)) {
             return true;
         }
         // the TLS handshake needs more stack than the console has: the task fetches, the console waits
@@ -266,18 +276,14 @@ bool keryx_ota_command(const char *cmd)
                                  strcmp(latest, running) == 0 ? " (up to date)" : " (ota update installs it)");
         }
     } else if (strcmp(cmd, "ota update") == 0 || strcmp(cmd, "ota update force") == 0) {
-        if (!start_job(JOB_UPDATE, NULL, cmd[10] != '\0')) {
-            keryx_console_printf("error an update is running\n");
-        } else {
+        if (start_job(JOB_UPDATE, NULL, cmd[10] != '\0')) {
             keryx_console_printf("ok updating from the latest GitHub release; the ring and the log show how it goes\n");
         }
     } else if (strncmp(cmd, "ota url ", 8) == 0) {
         const char *url = cmd + 8;
         if ((strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) || strlen(url) >= URL_MAX) {
             keryx_console_printf("error usage: ota url <http(s)://…>\n");
-        } else if (!start_job(JOB_UPDATE, url, true)) {
-            keryx_console_printf("error an update is running\n");
-        } else {
+        } else if (start_job(JOB_UPDATE, url, true)) {
             keryx_console_printf("ok updating from %s; the ring and the log show how it goes\n", url);
         }
     } else {

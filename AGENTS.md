@@ -120,9 +120,12 @@ The features must stay bit-exact with training: `components/micro_frontend` (ven
 the FFT must not be swapped, and `components/keryx_wakeword/kww_weights.h` / `include/kww_config.h` are generated
 by `wakeword/export_model.py`, not edited by hand. Vendored components list their local changes in `KERYX.md`.
 
-Internal RAM is the scarce resource (about 27 KB free; the model's weights and state take ~160 KB, Wi-Fi needs its
-RX buffers there): anything large goes to PSRAM, and so do the stacks of tasks that never write flash. `status`
-and `top` show memory and per-core load.
+Internal RAM is the scarce resource (about 58 KB free, 31 KB of it in one piece; the model's weights and state take
+~140 KB, Wi-Fi needs its static RX buffers there): anything large goes to PSRAM (the USB sound card's stream buffers
+too: with them in internal RAM the largest free piece was the 8 KB the OTA task's stack needs, and one more
+allocation stopped updates over Wi-Fi), and so do the stacks of tasks that never write flash. After a change look at
+`internal_largest` in `status`, and try `ota check`: it must not answer `no internal memory for the update task`.
+`status` and `top` show memory and per-core load.
 
 Pairing (Wi-Fi, bridge URL, token, volume) lives in NVS at 0x9000: it survives `flash.sh` and `flash_release.py`,
 but `esptool erase_flash` wipes it. That is why a release is separate images at their offsets, never one merged
