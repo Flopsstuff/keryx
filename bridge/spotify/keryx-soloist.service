@@ -5,8 +5,11 @@
 # What stays open is listed at the end.
 #
 # It expects the receiver in ~/.local/opt/soloist (the binary, and wait-sink.sh from this folder), its API key
-# saved with `soloist setup-api-key`, and the bridge on the same machine. To install: copy this file to
-# ~/.config/systemd/user/, then `systemctl --user daemon-reload` and `systemctl --user enable --now keryx-soloist`.
+# saved with `soloist setup-api-key`, and the bridge on the same machine. To install: make the two directories it
+# may write to, `mkdir -p ~/.local/share/soloist ~/.cache/soloist` (BindPaths= below needs them to be there: with
+# one missing the unit fails with 226/NAMESPACE before the receiver, which would make it, is started), copy this
+# file to ~/.config/systemd/user/, then `systemctl --user daemon-reload` and
+# `systemctl --user enable --now keryx-soloist`.
 
 [Unit]
 Description=Spotify Soloist: Spotify Connect receiver "Keryx" playing into the bridge's PipeWire sink keryx (confined)
