@@ -37,6 +37,11 @@
 #define GAIN_STEP (1.0f / 2400)     // per frame: a new level is reached in ~50 ms, without a click
 #define CONNECT_TIMEOUT_S 3
 #define TASK_STACK 8192
+// Above the link task (5) and the clip task (4): at a wake those send the preroll and the wake clip, some hundred
+// packets, and that keeps core 0 full for half a second and more (the Wi-Fi and lwIP tasks take two thirds of it,
+// the sender the rest). Below them this task did not run for as long, and the queue lost that much. It needs a
+// few per cent of the core, so being ahead of them costs the microphone's stream nothing
+#define TASK_PRIORITY 6
 #define URL_MAX 201
 #define TOKEN_MAX 201
 
@@ -337,7 +342,7 @@ esp_err_t keryx_music_init(void)
     if (buffer == NULL || chunk == NULL || want_url == NULL || want_token == NULL || stack == NULL || tcb == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    task_handle = xTaskCreateStaticPinnedToCore(music_task, "music", TASK_STACK, NULL, 4, stack, tcb, 0);
+    task_handle = xTaskCreateStaticPinnedToCore(music_task, "music", TASK_STACK, NULL, TASK_PRIORITY, stack, tcb, 0);
     return task_handle != NULL ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

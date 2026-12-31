@@ -196,7 +196,8 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   code, docs or the prompt;
 - music (`keryx_bridge/music.py`): the bridge runs `pw-record` as a PipeWire sink, `keryx`, and what plays into it
   goes to the board over the music channel, open only from the first sound until 10 s of silence. The board
-  (`components/keryx_link/keryx_music.c`) keeps 1.2 s queued, resamples to its own clock by the queue's level, and
+  (`components/keryx_link/keryx_music.c`, a task above the link and clip tasks: a wake's burst of packets fills
+  core 0 for half a second) keeps 1.2 s queued, resamples to its own clock by the queue's level, and
   turns the music down while a conversation is on, and fades it in at its start and out with the last of its
   queue. How far and how fast, the music's level and the fade are five settings of the bridge (`KERYX_MUSIC_DUCK`
   in times, `_ATTACK`, `_RELEASE`, `_GAIN`, `_FADE`) that `music.sh` /

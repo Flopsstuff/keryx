@@ -258,11 +258,15 @@ that much: Wi-Fi stalls for up to a second now and then. The bridge's clock is n
 resampled (four-point Hermite) by a ratio within ±0.2 % that follows the queue's 10 s average; more than 2.5 s
 queued is skipped down to the target. Wi-Fi power save stays off while the channel is open. A second connection
 costs under 1 KB of internal RAM (lwIP's buffers go to PSRAM), measured with a conversation running beside it.
+The music task runs at priority 6, above the link task (5) and the clip task (4): at a wake those send the
+preroll and the wake clip, some hundred packets, which fills core 0 for half a second and more (measured: Wi-Fi
+35 %, lwIP 27 %, the link task 25 %), and a task below them does not run for as long. At priority 4 the music task
+did not read its socket for 0.3–0.5 s at every wake and the queue fell from 1.2 s to 0.55–0.8 s (once, with the
+clip of a real wake, to nothing); now it stays above 1 s. What does wait longer is the wake clip (up to ~0.9 s
+with music playing), and with it the wake check.
 The TCP receive window is 46 KB (`CONFIG_LWIP_TCP_WND_DEFAULT`, 0.5 s of music; lwIP's default of 5760 bytes is
-60 ms) with a mailbox of 64 segments and selective ACKs: when a conversation starts, the music task does not read
-its socket for about half a second (measured on the bridge's side: the window the board advertises closes from
-44 KB to 1 KB and opens again, with every ACK on time and nothing retransmitted), and with the small window that
-stopped the bridge's sending for as long. The queue still dips by that half second (1.2 s to about 0.75 s).
+60 ms) with a mailbox of 64 segments and selective ACKs: with the small window a moment in which the board did not
+read stopped the bridge's sending for as long, and the music fell behind by more than the moment itself.
 
 Beside the WebSocket, at every detection of the wake word (not a wake from the console or the button) the board sends
 `POST <bridge URL with http instead of ws>/wake-clip` with `Authorization: Bearer <token>`, `X-Keryx-Score` and the
