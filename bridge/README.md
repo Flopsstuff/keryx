@@ -114,7 +114,7 @@ or a firewall shows up right there.
 | `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts; Hermes knows about these too |
 | `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button). Hermes knows about it and ends the conversation when you say it is over |
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
-| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|mute\|unmute`, `music play\|queue URI`, `./music.sh [...]` | work what plays (Spotify's receiver or an MPRIS player), play or queue a Spotify URI, or mute the music while it goes on (see Music) |
+| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|mute\|unmute`, `music play\|queue URI`, `./music.sh [...]` | work what plays (Spotify's receiver or an MPRIS player), play or queue a Spotify URI, or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it. Hermes is told of `mute`, `unmute` and `now`; it plays with its Spotify tools |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
 | `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id. Hermes does it when you tell Keryx it woke up by mistake |
 
@@ -263,7 +263,8 @@ user stops. Hermes only does the work:
   not the ten of a round trip through Hermes), `mute_microphone` (after its goodbye, for a time or until unmuted)
   and `false_wake` (labels the wake in the wake log, as `wake_label.sh false` does, and stops listening). And the
   music the speaker plays ([Music](#music)): it knows what it is, from its prompt as the conversation begins and
-  from `now_playing` when asked; `music_control` pauses, resumes, skips forward and back and sets shuffle;
+  from `now_playing` when asked, with the next few tracks and how many more are queued; `get_queue` tells the
+  whole queue; `music_control` pauses, resumes, skips forward and back and sets shuffle;
   `play_music` plays a Spotify URI on the speaker or queues a track (the URI it gets from Spotify's search, a tool
   of an MCP server); `mute_music` silences the music while it goes on, which is neither a pause nor the microphone's
   mute.
@@ -406,10 +407,17 @@ paused on this speaker. Only what is known is told:
 `{"playing": false, "paused": true, "app": "Spotify", "title": …}`. It goes
 
 - to the live voice model: a line among its prompt's parameters (`Music from the speaker, as this conversation
-  began: playing, "Title" by Artist, at 1:23 of 3:35, from Player`) and the tool `now_playing` for a fresh answer
-  ("что сейчас играет?");
+  began: playing, "Title" by Artist, at 1:23 of 3:35, from Spotify; next: "One", "Two", "Three"; 9 more in the
+  queue`) and the tool `now_playing` for a fresh answer ("что сейчас играет?");
 - to Hermes, as a line of the "Device status" section, with every request;
 - to `GET /keryx/status`, as `now_playing` beside the plain `music` flag.
+
+**What comes next.** Spotify's receiver also tells its queue (`soloist ctl queue <n> --json`): first what was added
+to the queue (`"from": "queue"`), then the rest of the album or playlist that plays (`"from": "context"`), then
+what Spotify adds by itself once that is over (`"from": "autoplay"`).
+`now_playing` carries the first three as `"next"` and their number as `"queued"` (up to 30, `"queued_more"`
+beyond). The whole of it, up to 30 tracks with title, artist and URI, is the live model's tool `get_queue` ("что
+дальше?", "что в очереди?"), `./music.sh queue` and `GET /keryx/music-queue`. Another player's queue cannot be read.
 
 While music plays the bridge looks every 5 s, and every 10 s while a track is paused in Spotify, so a
 conversation's prompt never waits for it; the log says when what plays changes (`music: playing, …`,
@@ -462,10 +470,11 @@ URI (the receiver, locally); pause, next and the rest never leave the machine.
    there too generate a *Spotify Soloist API Key*, which is personal to the account that will play.
 2. The receiver: download Soloist for Linux aarch64 (its repository says where), unpack it into
    `~/.local/opt/soloist/`, put [`spotify/wait-sink.sh`](spotify/wait-sink.sh) beside it, and save the key:
-   `echo "$KEY" | ~/.local/opt/soloist/soloist setup-api-key`. Install
-   [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit. Then, once, pick the
-   device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that session in
-   `~/.local/share/soloist` and logs in by itself from then on.
+   `echo "$KEY" | ~/.local/opt/soloist/soloist setup-api-key`. Make its two writable directories,
+   `mkdir -p ~/.local/share/soloist ~/.cache/soloist` (the confined unit binds them and does not start without
+   them), and install [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit.
+   Then, once, pick the device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that
+   session in `~/.local/share/soloist` and logs in by itself from then on.
 3. The MCP server: `python3 -m venv ~/.local/share/spotify-mcp/venv`, then install `mcp-server-spotify` into it,
    pinned to a version whose code you have read (0.5.0 here: it talks only to `accounts.spotify.com` and
    `api.spotify.com` and keeps its tokens in `~/.spotify-mcp/`). Its settings go to `~/.config/keryx/spotify.env`
@@ -492,10 +501,60 @@ URI (the receiver, locally); pause, next and the rest never leave the machine.
 
    The server has some fifty tools; the model gets these three, because playing, pausing and skipping are its own
    tools, quicker and without a device to choose. `keryx-bridge check` should then say `ok MCP spotify`.
+5. Hermes, so that the agent can put music on too (in the chained pipeline, or as part of a task the voice model
+   hands over: "something calm for the evening", music at a set time), and in any other channel that reaches the
+   profile: a chat with it has no bridge in between. The same MCP server goes into the profile the speaker talks
+   to, with `SPOTIFY_MCP_AUTH_TOKEN` in that profile's `.env` and, in its `config.yaml`, the tools that find and
+   play (not Spotify's volume, which stays at 100, and nothing that writes to the library):
+
+   ```yaml
+   mcp_servers:
+     spotify:
+       url: http://127.0.0.1:8767/mcp
+       headers:
+         Authorization: Bearer ${SPOTIFY_MCP_AUTH_TOKEN}
+       enabled: true
+       tools:
+         include: [search, play, pause, next_track, previous_track, add_to_queue, get_queue,
+                   get_playback_state, get_currently_playing, get_devices, transfer_playback,
+                   get_my_playlists, get_saved_tracks, get_playlist_items, seek, toggle_shuffle, set_repeat]
+   tools:
+     tool_search:
+       enabled: off          # the MCP tools as functions of their own, not behind tool_search / tool_call
+   skills:
+     disabled: [spotify]     # Hermes' bundled skill is about its own Spotify plugin, which is not here
+   ```
+
+   Hermes' gateway takes all of this with the next request, without a restart. Three things made the agent play
+   reliably in a plain chat (gpt-6.2-sol; counted over fresh sessions, each a single request such as "включи Get
+   Lucky"), and each of them alone did not:
+
+   - The rule where it is always in context: a short section in the profile's `SOUL.md`, as steps and nothing
+     else: `mcp__spotify__search`, then `mcp__spotify__play` with the `device_id` of the Connect device named Keryx
+     (without it Spotify plays on whatever device is active, perhaps a phone), a list of given URIs as one `uris`,
+     which tool pauses, skips, queues and tells what plays, and that the library tools are only for "my playlist"
+     and "my saved tracks". Written as an explanation (the subscription, what may be played, what not to answer)
+     the same content made the model decline more often, with "I cannot start it from Spotify's catalogue, send
+     me the audio file": 1 of 5 played, against 12 of 12 with the bare steps.
+   - No `spotify` skill. Hermes ships one that describes `spotify_playback` and the like, tools of its own Spotify
+     plugin; the agent opens it on every music request, and whatever its text (also rewritten for the MCP tools)
+     the answer after reading it was often the refusal: 9 of 15 played with the skill, 12 of 12 without.
+   - The tools as functions (`tool_search: off`). Behind Hermes' tool search the agent has to discover
+     `mcp__spotify__play` before it can call it, and when it did not take that step it answered that it could not
+     play. The price is the prompt: about 35 thousand tokens a request with the servers of this profile instead
+     of about 14 thousand (nearly all of it read from the cache); the time to an answer is the same, 8–12 s.
+
+   In the bridge's own requests the "Device status" lines say the same (`music control: …`: play with the Spotify
+   tools on the device Keryx) and add what only the speaker does, `music.sh mute` / `unmute` / `now`, with `music
+   playing from this speaker now: …`. An account that has no playlists and no saved tracks yet is told so when
+   they are asked for; anything asked for by name is searched.
 
 **Worth knowing**
 
 - Spotify Premium is needed: for the Soloist API key and for playing.
+- The voice model is told what Hermes has (`keryx-bridge services`): of Spotify the tools the profile lets Hermes
+  use, not all the server could do. Plain requests (play this, pause, next) the voice model does itself, in a
+  fraction of a second; only music as part of a larger task goes to Hermes.
 - A build of the receiver stops working after 90 days (it exits with status 10, and the unit then does not restart
   it): download the current one into the same place. The MCP server's login lasts about six months (Spotify's
   limit on its refresh token), then `mcp-server-spotify auth` again.
@@ -541,6 +600,8 @@ On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
 - `POST /keryx/music-control` with `{"action": "pause"}` (or `resume`, `next`, `previous`, `shuffle_on`,
   `shuffle_off`, `mute`, `unmute`), or `{"action": "play", "uri": "spotify:album:…"}` (or `queue`) — an order to
   what plays, or the music's mute; answers with what came of it, 409 with `{"error": …}` when it could not be done
+- `GET /keryx/music-queue` — what plays and every track queued after it (Spotify's receiver; see Music):
+  `{"playing": true, "title": …, "queue": [{"n": 1, "title": …, "artist": …, "uri": …, "from": "queue"}], "count": 4}`
 - `GET /keryx/music` — the board's: the music as the body, while some plays (see Music)
 - `GET /keryx/wakes?count=N` — the latest wakes in the wake log, newest first
 - `POST /keryx/wake-label` with `{"label": "false"|"true"|null}` and optionally `{"id": "…"}` — labels a wake (the

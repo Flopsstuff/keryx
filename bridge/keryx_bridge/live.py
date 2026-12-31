@@ -10,8 +10,9 @@ change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sente
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
 ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what
-played as the conversation began), pausing, resuming and skipping it (music_control), playing a Spotify URI on the
-speaker (play_music) and muting the music while it goes on (mute_music). So it does the tools of the MCP servers in
+played as the conversation began, and what comes next), the whole queue (get_queue), pausing, resuming and skipping
+it (music_control), playing a Spotify URI on the speaker (play_music) and muting the music while it goes on
+(mute_music). So it does the tools of the MCP servers in
 the bridge's config (mcp.py), through the bridge.
 Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
@@ -35,6 +36,7 @@ Keryx" made of its own words (or of nothing) is its echo interrupting it.
 import asyncio
 import base64
 import collections
+import fnmatch
 import json
 import os
 import pathlib
@@ -132,9 +134,16 @@ NOW_PLAYING = function("now_playing",
                        "What music the speaker is playing right now, as far as it is known: whether anything plays "
                        "and for how long, the title, artist and album, how far into the track it is, the playlist "
                        "and the program it comes from; or that a track is paused there (\"paused\": true), with "
-                       "nothing sounding. The answer has only what is known.")
+                       "nothing sounding. With Spotify also what comes next: \"next\", the next few tracks, and "
+                       "\"queued\", how many there are after the current one. The answer has only what is known.")
 # the music's own controls (music.py): offered when the bridge plays music
 MUSIC = [
+    function("get_queue",
+             "The whole queue of the music on this speaker, in the order it will play: what plays now, then every "
+             "track after it with its title, artist and Spotify URI, up to 30 (it says when there are more). Tracks "
+             "the user added to the queue come first (\"from\": \"queue\"), then the rest of the album or "
+             "playlist that plays (\"from\": \"context\"), then what Spotify adds by itself once that is over "
+             "(\"from\": \"autoplay\"). Only Spotify on this speaker has a queue."),
     function("music_control",
              "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
              "track or go back to the previous one, turn shuffle on or off. The answer says what came of it and "
@@ -260,6 +269,17 @@ def earlier(history, now, but=None):
     return "\n".join(reversed(kept))
 
 
+def chosen(name, selection):
+    """Whether Hermes may use a server's tool, by the profile's `tools` of that server: only what `include` names
+    when there is one, else all but what `exclude` names; exact names or fnmatch patterns, as Hermes takes them."""
+    selection = selection if isinstance(selection, dict) else {}
+    include, exclude = ([p] if isinstance(p, str) else [str(x) for x in p or []]
+                        for p in (selection.get("include"), selection.get("exclude")))
+    if include:
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in include)
+    return not any(fnmatch.fnmatchcase(name, pattern) for pattern in exclude)
+
+
 class Services:
     """What is connected to Hermes, for the model's prompt: the MCP servers switched on in its profile, each with a
     line on what it is for and the names of some of its tools. The model then knows a service when the user names
@@ -270,8 +290,10 @@ class Services:
     server's tools, and Hermes itself for the one line on each. A conversation only reads what is in memory. The
     collection runs again, in the background, when the profile's config.yaml has changed, and then asks only the
     servers that are new or changed (or that did not answer last time, when the bridge starts); `keryx-bridge
-    services --refresh` asks them all. A description changed by hand in the file is kept as long as the server's
-    entry in Hermes is the same; an empty one is asked for again."""
+    services --refresh` asks them all. Of a server's tools only those the profile lets Hermes use count (its
+    `tools.include` / `tools.exclude`): the model is told what Hermes can do with a service, not all the service
+    could. A description changed by hand in the file is kept as long as the server's entry in Hermes and that set
+    of tools are the same; an empty one is asked for again."""
 
     def __init__(self):
         self.servers = None  # as in the file; None: not read yet
@@ -360,8 +382,11 @@ class Services:
             probe = got.get("probe") if isinstance(got, dict) else None
             if not probe or not probe.get("ok"):
                 raise RuntimeError(str((probe or {}).get("error") or "no answer")[:200])
-            server["tools"] = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
-            server["error"] = None
+            tools = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
+            tools = [t for t in tools if chosen(t[0], got.get("tools"))]
+            if [name for name, _ in tools] != [name for name, _ in server["tools"]]:
+                server["description"] = ""  # it described other tools: Hermes is asked again
+            server["tools"], server["error"] = tools, None
         except (OSError, ValueError, RuntimeError) as e:
             server["error"] = str(e)[:200]  # what it gave before stays
             log(f"live: the MCP server {server['name']} did not give its tools: {server['error']}")
@@ -523,7 +548,8 @@ class LiveConversation(Conversation):
                                                  (MUTE, getattr(board, "mute_for", None)),
                                                  (FALSE_WAKE, getattr(board, "label_wake", None)),
                                                  (NOW_PLAYING, getattr(board, "now_playing", None))) if able]
-        tools += MUSIC if getattr(board, "music_control", None) else []
+        tools += [tool for tool in MUSIC if tool["name"] != "get_queue" or getattr(board, "music_queue", None)] \
+            if getattr(board, "music_control", None) else []
         tools += web_search(self.args) + servers.functions()
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
@@ -901,6 +927,10 @@ class LiveConversation(Conversation):
             self.calling += 1
             self.spawn(self.music_tool(call_id, name, self.app.board.now_playing()))
             return  # answered when PipeWire and the player have
+        elif name == "get_queue" and getattr(self.app.board, "music_queue", None):
+            self.calling += 1
+            self.spawn(self.music_tool(call_id, name, self.app.board.music_queue()))
+            return  # answered when the player has
         elif name in ("music_control", "play_music", "mute_music") and getattr(self.app.board, "music_control", None):
             said = lambda key: str(arguments.get(key) or "").strip().lower()  # noqa: E731
             if name == "music_control":

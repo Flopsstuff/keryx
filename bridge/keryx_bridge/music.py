@@ -71,6 +71,8 @@ WITH_URI = ("play", "queue")
 MPRIS_CALLS = {"pause": "Pause", "resume": "Play", "next": "Next", "previous": "Previous"}
 SPOTIFY_KINDS = ("track", "album", "artist", "playlist", "episode", "show")
 GOING = ("playing", "buffering")  # what Spotify's receiver calls a track that plays, or is about to
+QUEUE_MAX = 30  # how many upcoming tracks the queue is told to: beyond it only that there are more
+NEXT_TOLD = 3  # and how many of them now_playing and the prompt's line name
 # name: (the environment's name, default, least, most, unit)
 SETTINGS = {
     "duck": ("KERYX_MUSIC_DUCK", 4.0, 1.0, 100.0, "times quieter during a conversation"),
@@ -260,6 +262,37 @@ def held(text, now=None):
     return {k: v for k, v in info.items() if v not in (None, "")} if info.get("title") or info.get("uri") else None
 
 
+def upcoming(text):
+    """What Spotify's receiver plays next, from the JSON of `soloist ctl queue <n> --json` (a `queue_changed`), in
+    order: [{"title", "artist", "uri", "from"}], "from" being "queue" for what was added to the queue, "context" for
+    the rest of the album or playlist that plays and "autoplay" for what Spotify adds by itself after it; None when
+    it says something else."""
+    try:
+        name = lambda entity: ((entity.get("decorations") or {}).get("identity") or {}).get("name")  # noqa: E731
+        tracks = []
+        for entry in json.loads(text)["upcoming"]:
+            item = entry.get("item") or {}
+            artists = [name(c.get("entity") or {}) for c in (item.get("decorations") or {}).get("creators") or []
+                       if isinstance(c, dict)]
+            track = {"title": name(item), "artist": ", ".join(a for a in artists if a), "uri": item.get("uri"),
+                     "from": entry.get("source")}
+            if track["title"] or track["uri"]:
+                tracks.append({k: v for k, v in track.items() if v})
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return tracks
+
+
+def ahead(tracks):
+    """For now_playing, of the tracks that come next (upcoming(), asked for QUEUE_MAX + 1): the first NEXT_TOLD by
+    title and artist, and how many there are in all, "queued_more" when there are more than QUEUE_MAX."""
+    if tracks is None:
+        return {}
+    told_of = [{k: t[k] for k in ("title", "artist") if t.get(k)} for t in tracks[:NEXT_TOLD]]
+    return {"next": told_of, "queued": min(len(tracks), QUEUE_MAX)} | \
+        ({"queued_more": True} if len(tracks) > QUEUE_MAX else {})
+
+
 PRIVATE = ("pid", "bus", "status", "active", "can", "shuffle", "context_uri")  # of a player: not for now_playing
 
 
@@ -300,11 +333,20 @@ def told(info):
                                                        if info.get("duration_s") else "")
     what += f', in the {info["context"]}' if what and info.get("context") else ""
     source = info.get("player") or info.get("app")
+    then = ""
+    if info.get("queued"):  # what comes after it, where the player tells: the next few, and how many more
+        named_next = [f'"{t["title"]}"' for t in info.get("next") or [] if t.get("title")]
+        rest = info["queued"] - len(named_next)
+        more = f"{'at least ' if info.get('queued_more') else ''}{rest} more in the queue" if rest > 0 else ""
+        then = "; next: " + ", ".join(named_next) + (f"; {more}" if more else "") if named_next \
+            else f"; {more}"
+    elif "queued" in info:
+        then = "; nothing is queued after it"
     if info.get("paused"):
         return (f"paused{f' in {source}' if source else ''}{f': {what}' if what else ''}; "
-                "nothing sounds until it is resumed") + muted
+                "nothing sounds until it is resumed") + then + muted
     return (f"playing, {what}" if what else "something is playing, its title is not known") \
-        + (f", from {source}" if source else "") + muted
+        + (f", from {source}" if source else "") + then + muted
 
 
 class Music:
@@ -326,6 +368,7 @@ class Music:
         self.looking = None  # the look under way, shared by those who ask meanwhile
         self.receiver = receiver_program()  # Spotify's receiver, asked for its track; None where there is none
         self.last_bus = None  # the MPRIS player that sounded here last, by its bus name; None for anything else
+        self.of_receiver = False  # what plays, or is paused, is Spotify's receiver's: it has a queue to tell
         self.muted = False  # the music is muted on the board (MUTED_DB): until unmuted, or the bridge restarts
 
     def load(self):
@@ -481,7 +524,9 @@ class Music:
         """What plays now, as far as this machine can tell; only what is known:
         {"playing": true, "for_s": 95, "app": "pw-play", "file": "song.mp3", "artist": "…"}, with an MPRIS player or
         Spotify's receiver also "title", "album", "position_s", "duration_s", and "player" or "uri" and "context";
-        {"playing": false} when nothing does, with "paused": true and the track when Spotify's receiver holds one."""
+        {"playing": false} when nothing does, with "paused": true and the track when Spotify's receiver holds one.
+        With Spotify's receiver also what comes next: "next", the first NEXT_TOLD tracks by title and artist, and
+        "queued", how many there are (up to QUEUE_MAX; "queued_more" beyond)."""
         heard = self.audible()
         if not heard and not self.receiver:
             self.info, self.info_at = {"playing": False}, time.monotonic()
@@ -650,6 +695,43 @@ class Music:
         """What Spotify's receiver holds (held()), or None."""
         return held(await output(self.receiver, "ctl", "now", "--json")) if self.receiver else None
 
+    async def coming(self):
+        """What Spotify's receiver plays after the current track (upcoming()), up to QUEUE_MAX + 1 of them; None
+        when it does not tell."""
+        if not self.receiver:
+            return None
+        text = await output(self.receiver, "ctl", "queue", str(QUEUE_MAX + 1), "--json")
+        return upcoming(text) if text else None
+
+    async def queue(self):
+        """The whole queue for whoever asks (the model's get_queue, GET <path>/music-queue): what plays or is
+        paused, then {"queue": [{"n", "title", "artist", "uri", "from"}], "count"} in the order it will play, up to
+        QUEUE_MAX tracks, "more" when there are more. Only Spotify's receiver tells one; never raises."""
+        try:
+            now = await self.now_playing()
+            current = {k: now[k] for k in ("playing", "paused", "title", "artist") if k in now}
+            if not self.of_receiver:
+                return current | {"queue": [], "note": "What plays now has no queue that can be read: only Spotify "
+                                  "on this speaker has one." if now.get("playing") else "Nothing is playing or "
+                                  "paused in Spotify on this speaker, so there is no queue."}
+            tracks = await self.coming()
+            if tracks is None:
+                return current | {"error": "Spotify's receiver did not tell its queue"}
+            answer = current | {"queue": [{"n": n} | t for n, t in enumerate(tracks[:QUEUE_MAX], 1)],
+                                "count": min(len(tracks), QUEUE_MAX)}
+            return answer | ({"more": f"There are more than {QUEUE_MAX} tracks; these are the first."}
+                             if len(tracks) > QUEUE_MAX else {})
+        except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
+            log(f"music: the queue could not be told ({e!r})")
+            return {"error": str(e)[:200] or e.__class__.__name__}
+
+    async def http_queue(self, request):
+        """GET <path>/music-queue with the token: queue()."""
+        if not self.authorized(request):
+            return web.json_response({"error": "bad token"}, status=401)
+        answer = await self.queue()
+        return web.json_response(answer, status=409 if "error" in answer else 200)
+
     async def look(self):
         heard = self.audible()
         try:
@@ -667,11 +749,13 @@ class Music:
     async def of_pause(self):
         """Nothing sounds: all there can be is a track paused in Spotify's receiver while this speaker is its
         device."""
-        track = await self.spotify() or {}
-        if track.get("status") != "paused" or not track.get("active"):
+        track, tracks = await asyncio.gather(self.spotify(), self.coming())
+        track = track or {}
+        self.of_receiver = track.get("status") == "paused" and bool(track.get("active"))
+        if not self.of_receiver:
             return {"playing": False}
         return {"playing": False, "paused": True, "app": "Spotify"} | {k: v for k, v in track.items()
-                                                                       if k not in PRIVATE}
+                                                                       if k not in PRIVATE} | ahead(tracks)
 
     async def of_stream(self):
         """Music sounds: whose stream it is and what that program says of it; None to let the last answer stand."""
@@ -680,13 +764,16 @@ class Music:
         stream = streams[0] if streams else {}
         player = self.player_of(stream, known)
         ours = stream.get("binary") == RECEIVER
+        tracks = None
         if player is None and ours:
-            player = await self.spotify()  # no MPRIS there: the receiver is asked itself
+            # no MPRIS there: the receiver is asked itself, also for what it plays next
+            player, tracks = await asyncio.gather(self.spotify(), self.coming())
         if not stream and player is None and self.info.get("playing"):
             return None  # nothing is linked any more: the player has just stopped, and what it played still stands
+        self.of_receiver = ours and player is not None
         self.last_bus = None if ours else (player or {}).get("bus")  # whom a later "resume" means: source()
         info = {"playing": True} | {k: v for k, v in stream.items() if k not in ("pid", "binary")}
-        info |= {k: v for k, v in (player or {}).items() if k not in PRIVATE}
+        info |= {k: v for k, v in (player or {}).items() if k not in PRIVATE} | (ahead(tracks) if ours else {})
         if ours and (player or {}).get("status") == "paused":
             # paused a moment ago: its last sound has not faded from audible() yet
             info = {"playing": False, "paused": True} | {k: v for k, v in info.items() if k != "playing"}
