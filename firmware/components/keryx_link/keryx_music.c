@@ -287,7 +287,9 @@ static const char *run(const char *url, const char *token)
                 }
                 sent += xStreamBufferSend(buffer, buf + sent, part, 0);
             }
-            buf[0] = buf[whole];
+            if (have > whole) {
+                buf[0] = buf[whole];  // the odd byte waits for its other half; after a full read there is none
+            }
             have -= whole;
         }
     }
