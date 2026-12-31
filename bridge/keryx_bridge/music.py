@@ -220,9 +220,10 @@ async def players():
 
 
 def receiver_program():
-    """Spotify's receiver on this machine, or None: on the service's PATH, or where a user's own install puts it."""
-    home = os.path.expanduser(f"~/.local/bin/{RECEIVER}")
-    return shutil.which(RECEIVER) or (home if os.access(home, os.X_OK) else None)
+    """Spotify's receiver on this machine, or None: on the service's PATH, or where a user's own install puts it
+    (~/.local/bin, or ~/.local/opt/soloist, where bridge/README.md unpacks it and its unit runs it from)."""
+    homes = (os.path.expanduser(f"~/.local/bin/{RECEIVER}"), os.path.expanduser(f"~/.local/opt/{RECEIVER}/{RECEIVER}"))
+    return shutil.which(RECEIVER) or next((home for home in homes if os.access(home, os.X_OK)), None)
 
 
 def held(text, now=None):
