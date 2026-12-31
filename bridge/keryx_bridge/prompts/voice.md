@@ -54,7 +54,8 @@ Parameters:
 - Languages the user may speak: Russian, English, Polish
 
 Device status:
-Below this section the voice bridge appends "key: value" lines: the speaker's current state (for example volume or
-battery level) and where the bridge itself lives — its code, config, service and a volume command on this machine.
+Below this section the voice bridge appends "key: value" lines: the speaker's current state (for example volume,
+or what music it is playing now, as far as that is known) and where the bridge itself lives — its code, config,
+service and a volume command on this machine.
 Use them to answer questions about the device, to change the volume when asked, or to look into and change the
 bridge's code when the user asks for it; do not mention them otherwise.

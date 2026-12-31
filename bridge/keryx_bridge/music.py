@@ -18,12 +18,27 @@ when it ends (the board fades the last of what it has queued, so a player that s
 KERYX_MUSIC_DUCK, _ATTACK, _RELEASE, _GAIN and _FADE, can be changed while music plays (`<path>/music-settings`,
 `music.sh`), which the board follows at once (`music_set`), and what was changed is kept in the bridge's state
 directory, where it wins over the environment.
+
+What plays is told to whoever asks (now_playing: the voice model's tool and prompt, Hermes' device status,
+`<path>/status`), as far as this machine knows it: the program whose stream is linked to the sink and the tags it
+gave PipeWire, and the title, artist, album and position of an MPRIS player on the session bus, when there is one.
+Spotify's receiver (Soloist) has no MPRIS: when the stream is its own it is asked itself (`soloist ctl now --json`),
+and also when nothing sounds, since it alone knows of a track that is paused.
+
+The same sources take orders (Music.control: the voice model's music_control and play_music, `<path>/music-control`,
+`music.sh pause`): pause, resume, the next and the previous track, shuffle, and playing or queueing a Spotify URI, go
+to the receiver over its local control (`soloist ctl …`), with no round trip through Spotify's Web API; the first
+four also to an MPRIS player. What plays from anything else cannot be worked from here. Muting the music is another
+matter and needs no source: the board is told a level at which nothing is heard (`music_set`), so whatever plays
+goes on unheard and its own volume stays as it was. It lasts until it is unmuted, new music is asked for, or the
+bridge restarts.
 """
 
 import asyncio
 import collections
 import json
 import math
+import os
 import shutil
 import socket
 import time
@@ -40,6 +55,22 @@ BACKLOG_S = 1.0  # kept for a board that is still connecting: the start of the t
 QUEUE_S = 2.0  # kept for a board whose connection has stalled; older audio is dropped
 RETRY_S = 5  # before starting pw-record again, or asking the board again after its channel broke
 OFF = ("0", "off", "no", "false")
+INFO_EVERY_S = 5  # while music plays, how old what the prompts say of it may be
+INFO_FRESH_S = 2  # asked again within this, now_playing gives the same answer
+INFO_TIMEOUT_S = 1.5  # for pw-dump or busctl to answer
+QUIET_S = 3  # silent for longer, nothing "is playing", though the board's channel stays open for KERYX_MUSIC_IDLE
+PAUSED_EVERY_S = 10  # and what they say of music that is paused
+MPRIS = "org.mpris.MediaPlayer2"
+RECEIVER = "soloist"  # Spotify's Connect receiver, by its program's name: `soloist ctl now --json` tells what it holds
+NAMELESS = ("", "-", "playback", "audiostream", "audio stream", "audio-src", "output")  # media.name that says nothing
+MUTED_DB = -120.0  # the level the board gets while the music is muted: not heard
+SETTLE_S = 2.5  # how long an order to a player may take to show in what it says of itself
+# what Music.control takes: for the model's tools, <path>/music-control and `keryx-bridge music`
+ACTIONS = ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off", "play", "queue", "mute", "unmute")
+WITH_URI = ("play", "queue")
+MPRIS_CALLS = {"pause": "Pause", "resume": "Play", "next": "Next", "previous": "Previous"}
+SPOTIFY_KINDS = ("track", "album", "artist", "playlist", "episode", "show")
+GOING = ("playing", "buffering")  # what Spotify's receiver calls a track that plays, or is about to
 # name: (the environment's name, default, least, most, unit)
 SETTINGS = {
     "duck": ("KERYX_MUSIC_DUCK", 4.0, 1.0, 100.0, "times quieter during a conversation"),
@@ -82,6 +113,199 @@ def settings():
             "-P", properties, "-"], sink, None
 
 
+async def output(*command):
+    """What a command prints, or None when it is not there, fails or takes longer than INFO_TIMEOUT_S."""
+    try:
+        proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), INFO_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        out = None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    return out.decode(errors="replace") if out is not None and proc.returncode == 0 else None
+
+
+def linked(dump, sink):
+    """The streams of a `pw-dump` that play into the sink, the running ones first: what each says of itself."""
+    try:
+        objects = [o for o in json.loads(dump) if isinstance(o, dict)]
+    except (TypeError, ValueError):
+        return []
+    props = {o.get("id"): (o.get("info") or {}).get("props") or {} for o in objects}
+    kind = {o.get("id"): str(o.get("type", "")).rsplit(":", 1)[-1] for o in objects}
+    state = {o.get("id"): (o.get("info") or {}).get("state") for o in objects}
+    sinks = {i for i, p in props.items() if kind[i] == "Node" and p.get("node.name") == sink}
+    sources = []
+    for o in objects:
+        info = o.get("info") or {}
+        if kind[o.get("id")] == "Link" and info.get("input-node-id") in sinks:
+            if info.get("output-node-id") not in sources:
+                sources.append(info.get("output-node-id"))
+    streams = []
+    for node in sorted(sources, key=lambda n: state.get(n) != "running"):
+        p = props.get(node) or {}
+        client = props.get(p.get("client.id")) or {}
+        name = str(p.get("media.title") or "")
+        file = str(p.get("media.filename") or "")
+        if not file and str(p.get("media.name") or "").startswith("/"):
+            file = str(p.get("media.name"))
+        file = "" if file == "-" else file  # standard input
+        app = p.get("application.name") or client.get("application.name") or p.get("node.name")
+        called = str(p.get("media.name") or "")  # a player's own name for its stream: often the title, or nothing
+        stream = {"app": app, "pid": client.get("application.process.id") or client.get("pipewire.sec.pid"),
+                  "binary": client.get("application.process.binary"),
+                  "title": name, "artist": p.get("media.artist"), "album": p.get("media.album"),
+                  # the name only: where the user keeps files is nobody's business
+                  "file": os.path.basename(file) if file and not name else None,
+                  "stream": called if not name and not file and called.lower() not in NAMELESS
+                  and called != app and not called.startswith("/") else None}
+        streams.append({k: v for k, v in stream.items() if v not in (None, "")})
+    return streams
+
+
+def plain(value):
+    """busctl's JSON without its types: {"type": "s", "data": "x"} -> "x", also inside arrays and dictionaries."""
+    if isinstance(value, dict) and set(value) == {"type", "data"}:
+        return plain(value["data"])
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
+    return value
+
+
+async def players():
+    """The MPRIS players on the session bus: [{"pid", "status", "title", "artist", "album", "position_s",
+    "duration_s", "player"}], each with what it gave."""
+    try:
+        names = [(row["name"], row.get("pid")) for row in json.loads(await output("busctl", "--user", "--json=short",
+                                                                                  "list") or "[]")
+                 if isinstance(row, dict) and str(row.get("name", "")).startswith(MPRIS + ".")]
+    except (TypeError, ValueError, KeyError):
+        return []
+
+    async def one(name, pid):
+        ask = ("busctl", "--user", "--json=short", "get-property", name, "/org/mpris/MediaPlayer2")
+        state, position, identity = await asyncio.gather(
+            output(*ask, MPRIS + ".Player", "PlaybackStatus", "Metadata"),
+            output(*ask, MPRIS + ".Player", "Position"),  # optional, so asked apart: a failure costs only this
+            output(*ask, MPRIS, "Identity"))
+        try:
+            status, tags = (plain(json.loads(line)) for line in (state or "").splitlines()[:2])
+            tags = tags if isinstance(tags, dict) else {}
+        except ValueError:
+            return None
+        artist = tags.get("xesam:artist")
+        length = tags.get("mpris:length")
+        try:
+            at = plain(json.loads(position)) if position else None
+            who = plain(json.loads(identity)) if identity else None
+        except ValueError:
+            at = who = None
+        player = {"pid": pid, "bus": name, "status": status, "title": tags.get("xesam:title"),
+                  "artist": ", ".join(map(str, artist)) if isinstance(artist, list) else artist,
+                  "album": tags.get("xesam:album"),
+                  "position_s": round(at / 1e6) if isinstance(at, (int, float)) else None,
+                  "duration_s": round(length / 1e6) if isinstance(length, (int, float)) and length > 0 else None,
+                  "player": who or name[len(MPRIS) + 1:]}
+        return {k: v for k, v in player.items() if v not in (None, "")}
+
+    return [p for p in await asyncio.gather(*(one(name, pid) for name, pid in names)) if p]
+
+
+def receiver_program():
+    """Spotify's receiver on this machine, or None: on the service's PATH, or where a user's own install puts it."""
+    home = os.path.expanduser(f"~/.local/bin/{RECEIVER}")
+    return shutil.which(RECEIVER) or (home if os.access(home, os.X_OK) else None)
+
+
+def held(text, now=None):
+    """What Spotify's receiver holds, from the JSON of `soloist ctl now --json` (a `playback_state`): {"status":
+    "playing"|"paused", "active", "title", "artist", "album", "position_s", "duration_s", "uri", "context"}, each
+    when it is there, and for Music.control "can" (the actions it offers now), "shuffle" and "context_uri"; None
+    when it holds nothing or says something else."""
+    try:
+        state = json.loads(text)
+        item = state["item"]
+        name = lambda entity: ((entity.get("decorations") or {}).get("identity") or {}).get("name")  # noqa: E731
+        about = item.get("decorations") or {}  # the item's name, and under it its album, artists and length
+        artists = [name(c.get("entity") or {}) for c in about.get("creators") or [] if isinstance(c, dict)]
+        length = (about.get("playback") or {}).get("duration_ms")
+        position, context = state.get("position") or {}, state.get("context") or {}
+        at = position.get("position_ms")
+        if isinstance(at, (int, float)) and state.get("status") == "playing" and position.get("timestamp_ms"):
+            # the position is as of its timestamp: brought to now, at the speed it plays
+            passed = (time.time() if now is None else now) * 1000 - position["timestamp_ms"]
+            at += max(0, passed) * (position.get("speed") or 1)
+        if isinstance(at, (int, float)) and isinstance(length, (int, float)) and length > 0:
+            at = min(at, length)
+        info = {"status": state.get("status"), "active": bool(state.get("is_active")), "title": name(item),
+                "can": sorted(state.get("available_actions") or {}),
+                "shuffle": bool((state.get("options") or {}).get("shuffle")),
+                "artist": ", ".join(a for a in artists if a),
+                "album": name((about.get("parent") or {}).get("entity") or {}),
+                "position_s": round(at / 1000) if isinstance(at, (int, float)) else None,
+                "duration_s": round(length / 1000) if isinstance(length, (int, float)) and length > 0 else None,
+                "uri": item.get("uri"), "context_uri": context.get("uri"),
+                "context": f'{context.get("entity_type") or "context"} "{name(context)}"' if name(context) else None}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return {k: v for k, v in info.items() if v not in (None, "")} if info.get("title") or info.get("uri") else None
+
+
+PRIVATE = ("pid", "bus", "status", "active", "can", "shuffle", "context_uri")  # of a player: not for now_playing
+
+
+def named(player):
+    """The track a player holds, for the answer to an order: its title, artist and album."""
+    return {k: player[k] for k in ("title", "artist", "album") if player and player.get(k)}
+
+
+def spotify_uri(text):
+    """A Spotify URI from what was given, a URI or a link to open.spotify.com; None when it is neither."""
+    text = str(text or "").strip()
+    if text.startswith("https://open.spotify.com/"):
+        parts = text[len("https://open.spotify.com/"):].split("?")[0].strip("/").split("/")
+        parts = parts[1:] if parts and parts[0].startswith("intl-") else parts
+        text = "spotify:" + ":".join(parts[:2])
+    parts = text.split(":")
+    good = len(parts) == 3 and parts[0] == "spotify" and parts[1] in SPOTIFY_KINDS and parts[2].isalnum()
+    return text if good else None
+
+
+def clock(seconds):
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
+        else f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def told(info):
+    """What now_playing told, as one line for a prompt."""
+    muted = "; the music is muted on the speaker: whatever plays is not heard until it is unmuted" \
+        if info.get("muted") else ""
+    if not info.get("playing") and not info.get("paused"):
+        return "nothing is playing" + muted
+    what = f'"{info["title"]}"' if info.get("title") else f'the file {info["file"]}' if info.get("file") \
+        else f'"{info["stream"]}"' if info.get("stream") else ""
+    what += f' by {info["artist"]}' if what and info.get("artist") else ""
+    what += f' (album "{info["album"]}")' if what and info.get("album") else ""
+    if info.get("position_s") is not None:
+        what += f', at {clock(info["position_s"])}' + (f' of {clock(info["duration_s"])}'
+                                                       if info.get("duration_s") else "")
+    what += f', in the {info["context"]}' if what and info.get("context") else ""
+    source = info.get("player") or info.get("app")
+    if info.get("paused"):
+        return (f"paused{f' in {source}' if source else ''}{f': {what}' if what else ''}; "
+                "nothing sounds until it is resumed") + muted
+    return (f"playing, {what}" if what else "something is playing, its title is not known") \
+        + (f", from {source}" if source else "") + muted
+
+
 class Music:
     def __init__(self, link, authorized):
         self.link, self.authorized = link, authorized
@@ -96,6 +320,10 @@ class Music:
         self.stream = None  # the board's GET that is being answered
         self.dropped = 0
         self.tasks = set()
+        self.info, self.info_at = {"playing": False}, 0.0  # what now_playing last told, and when
+        self.looking = None  # the look under way, shared by those who ask meanwhile
+        self.receiver = receiver_program()  # Spotify's receiver, asked for its track; None where there is none
+        self.muted = False  # the music is muted on the board (MUTED_DB): until unmuted, or the bridge restarts
 
     def load(self):
         """The settings: the environment's, or else the defaults, under what was changed and saved."""
@@ -115,8 +343,8 @@ class Music:
     def board_settings(self):
         """The settings as the board takes them: music_start and music_set."""
         v = self.values
-        return {"gain_db": v["gain"], "duck_db": round(20 * math.log10(v["duck"]), 1), "attack_ms": v["attack"],
-                "release_ms": v["release"], "fade_ms": v["fade"]}
+        return {"gain_db": MUTED_DB if self.muted else v["gain"], "duck_db": round(20 * math.log10(v["duck"]), 1),
+                "attack_ms": v["attack"], "release_ms": v["release"], "fade_ms": v["fade"]}
 
     def described(self):
         v = self.values
@@ -141,10 +369,23 @@ class Music:
             path.write_text(json.dumps((kept or {}) | changed))
         except OSError as e:
             log(f"music: the settings were not saved ({e!r}): they last until the bridge restarts")
+        await self.tell_board()
+
+    async def tell_board(self):
+        """The settings, and the mute, to the board: at once, also on music that is playing."""
         if self.link.ws is not None and not self.link.ws.closed and self.link.music:
             # also when nothing plays: the board keeps them, and music_start repeats them anyway
             if await self.link.send({"type": "music_set", **self.board_settings()}):
                 log(f"board ← music_set {json.dumps(self.board_settings())}")
+
+    async def mute(self, on):
+        """Mutes the music on the board, or brings it back at the level it had (the gain setting, also one changed
+        meanwhile). Whatever plays goes on, and its own volume is not touched."""
+        if self.muted != on:
+            self.muted = on
+            log(f"music: {'muted on the board; what plays goes on unheard' if on else 'unmuted'}")
+            await self.tell_board()
+        return {"muted": on}
 
     async def http_settings(self, request):
         """GET <path>/music-settings: the five settings. POST with any of them as JSON changes those."""
@@ -159,7 +400,23 @@ class Music:
             if values is None:
                 return web.json_response({"error": wrong}, status=400)
             await self.change(values)
-        return web.json_response(self.values)
+        return web.json_response(self.values | {"muted": self.muted})
+
+    async def http_control(self, request):
+        """POST <path>/music-control with {"action": "pause"|"resume"|"next"|"previous"|"shuffle_on"|"shuffle_off"|
+        "mute"|"unmute"}, or {"action": "play"|"queue", "uri": "spotify:…"}: what came of it, as control() tells."""
+        if not self.authorized(request):
+            return web.json_response({"error": "bad token"}, status=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        action = body.get("action") if isinstance(body, dict) else None
+        if action not in ACTIONS:
+            return web.json_response({"error": f"send an action: {', '.join(ACTIONS)}; play and queue with a uri"},
+                                     status=400)
+        answer = await self.control(action, body.get("uri"))
+        return web.json_response(answer, status=409 if "error" in answer else 200)
 
     def spawn(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -204,6 +461,7 @@ class Music:
                 self.sounding, self.since = True, now
                 log(f"music: something plays into the sink {self.sink!r}")
                 self.spawn(self.start())
+                self.spawn(self.now_playing())
         if not self.sounding:
             return
         self.chunks.append(data)
@@ -216,9 +474,237 @@ class Music:
                 self.dropped += len(old)
         self.more.set()
 
+    async def now_playing(self):
+        """What plays now, as far as this machine can tell; only what is known:
+        {"playing": true, "for_s": 95, "app": "pw-play", "file": "song.mp3", "artist": "…"}, with an MPRIS player or
+        Spotify's receiver also "title", "album", "position_s", "duration_s", and "player" or "uri" and "context";
+        {"playing": false} when nothing does, with "paused": true and the track when Spotify's receiver holds one."""
+        heard = self.audible()
+        if not heard and not self.receiver:
+            self.info, self.info_at = {"playing": False}, time.monotonic()
+        elif bool(self.info.get("playing")) != heard or time.monotonic() - self.info_at > INFO_FRESH_S:
+            if self.looking is None:
+                self.looking = asyncio.ensure_future(self.look())
+                self.looking.add_done_callback(lambda _: setattr(self, "looking", None))
+            await asyncio.shield(self.looking)
+        return self.info | ({"for_s": round(time.monotonic() - self.since)} if self.info.get("playing") else {}) \
+            | ({"muted": True} if self.muted else {})
+
+    # ------------------------------------------------------------ orders to what plays
+
+    async def control(self, action, uri=None):
+        """Carries out one of ACTIONS and tells what came of it, in a few words a model can pass on: {"status":
+        "paused", "title": …}, {"status": "nothing is playing"}, {"error": …}. Never raises."""
+        try:
+            if action in ("mute", "unmute"):
+                return await self.mute(action == "mute")
+            if action in WITH_URI:
+                wanted = spotify_uri(uri)
+                if wanted is None:
+                    return {"error": "uri must be a Spotify URI such as spotify:track:<ID>, spotify:album:<ID>, "
+                                     "spotify:artist:<ID> or spotify:playlist:<ID>"}
+                if not self.receiver:
+                    return {"error": "there is no Spotify receiver on this speaker"}
+                answer = await self.order_receiver(action, wanted)
+                if action == "play" and "error" not in answer and self.muted:
+                    answer |= await self.mute(False)  # asked for music: it is to be heard
+            else:
+                kind, bus = await self.source()
+                if kind == "receiver":
+                    answer = await self.order_receiver(action)
+                elif kind == "mpris":
+                    answer = await self.order_player(action, bus)
+                else:
+                    answer = {"error": f"what plays comes from {bus}, which cannot be worked from here"} if bus \
+                        else {"status": "nothing is playing, and nothing is paused"}
+            log(f"music: {action}{f' {uri}' if uri else ''}: {json.dumps(answer, ensure_ascii=False)[:160]}")
+            self.info_at = 0.0  # what plays has changed: the next question looks again
+            self.spawn(self.now_playing())
+            return answer | ({"muted": True, "note": "The music is muted on the speaker: nothing of it is heard "
+                              "until it is unmuted."} if self.muted else {})
+        except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
+            log(f"music: {action} failed ({e!r})")
+            return {"error": str(e)[:200] or e.__class__.__name__}
+
+    async def source(self):
+        """Who takes the orders now: ("receiver", None), ("mpris", its bus name), (None, the program that plays and
+        cannot be worked) or (None, None) when nothing plays and nothing is paused."""
+        if self.audible():
+            dump, known = await asyncio.gather(output("pw-dump"), players())
+            stream = (linked(dump, self.sink) or [{}])[0]
+            if stream.get("binary") == RECEIVER and self.receiver:
+                return "receiver", None
+            player = self.player_of(stream, known)
+            return ("mpris", player["bus"]) if player else (None, stream.get("app") or "a program without controls")
+        # nothing sounds: what is paused can be resumed, in the receiver or in the one player that is paused
+        if self.receiver and await self.spotify():
+            return "receiver", None
+        paused = [p for p in await players() if p.get("status") == "Paused"]
+        return ("mpris", paused[0]["bus"]) if len(paused) == 1 else (None, None)
+
+    @staticmethod
+    def player_of(stream, known):
+        """The MPRIS player whose stream it is; or, for a stream that says nothing of itself, the only one that plays
+        (a player elsewhere on this machine must not lend its title to somebody else's stream)."""
+        player = next((p for p in known if p.get("pid") and p.get("pid") == stream.get("pid")), None)
+        going = [p for p in known if p.get("status") == "Playing"]
+        if player is None and len(going) == 1 and not stream.get("title") and not stream.get("file"):
+            player = going[0]
+        return player
+
+    async def settled(self, look, done):
+        """Asks `look` until `done` holds of its answer, for SETTLE_S; the last answer either way."""
+        until = time.monotonic() + SETTLE_S
+        while True:
+            state = await look()
+            if (state is not None and done(state)) or time.monotonic() > until:
+                return state
+            await asyncio.sleep(0.15)
+
+    async def order_receiver(self, action, uri=None):
+        """An order to Spotify's receiver, over its local control. `soloist ctl` says nothing of what came of it, so
+        the receiver is asked before, for whether there is anything to do, and after, for what it did."""
+        before = await self.spotify() or {}
+        can, status = before.get("can") or [], before.get("status")
+        if action == "queue":
+            if await output(self.receiver, "ctl", "add-to-queue", uri) is None:
+                return {"error": "Spotify's receiver did not take it"}
+            return {"status": "added to the queue"}
+        if action == "play":
+            if await output(self.receiver, "ctl", "play", uri) is None:
+                return {"error": "Spotify's receiver did not take it"}
+            was = before.get("uri"), before.get("context_uri")
+            # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was
+            now = await self.settled(self.spotify, lambda s: s.get("status") in GOING and (
+                uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
+                or (s.get("uri"), s.get("context_uri")) != was))
+            if not now or now.get("status") not in GOING:
+                return {"error": "Spotify did not start it: the receiver may be offline, or the URI is not playable"}
+            return {"status": "playing"} | named(now)
+        if not before:
+            return {"status": "nothing is playing, and nothing is paused: there is nothing to " + action.split("_")[0]}
+        if not before.get("active") and action != "resume":
+            # not Spotify's device at the moment: what it tells is the account's playback, on a phone perhaps
+            return {"status": "nothing is playing on this speaker"
+                    + ("; Spotify is playing on another device" if status in GOING else "")}
+        if action == "pause":
+            if status not in GOING:
+                return {"status": "already paused"} | named(before)
+            await output(self.receiver, "ctl", "pause")
+            now = await self.settled(self.spotify, lambda s: s.get("status") == "paused") or {}
+            return ({"status": "paused"} if now.get("status") == "paused"
+                    else {"error": "Spotify did not pause it"}) | named(now or before)
+        if action == "resume":
+            if status in GOING and before.get("active"):
+                return {"status": "already playing"} | named(before)
+            await output(self.receiver, "ctl", "play")  # this also makes the speaker Spotify's active device again
+            now = await self.settled(self.spotify, lambda s: s.get("status") in GOING and s.get("active")) or {}
+            return ({"status": "playing"} if now.get("status") in GOING
+                    else {"error": "Spotify did not resume it"}) | named(now or before)
+        if action in ("next", "previous"):
+            if action == "next" and "skip_next" not in can:
+                return {"status": "there is no next track"} | named(before)
+            await output(self.receiver, "ctl", "next" if action == "next" else "prev")
+            now = await self.settled(self.spotify, lambda s: s.get("uri") != before.get("uri")) or {}
+            if now.get("uri") == before.get("uri"):
+                # Spotify's "previous" goes back to the start of the track when there is none before it
+                return {"status": "the same track, from its start" if action == "previous"
+                        else "the track did not change"} | named(now)
+            return {"status": "playing" if now.get("status") in GOING else now.get("status") or "changed"} \
+                | named(now)
+        on = action == "shuffle_on"
+        await output(self.receiver, "ctl", "shuffle", "on" if on else "off")
+        now = await self.settled(self.spotify, lambda s: bool(s.get("shuffle")) == on) or {}
+        return {"shuffle": bool(now.get("shuffle"))} if now else {"error": "Spotify's receiver does not answer"}
+
+    async def order_player(self, action, bus):
+        """An order to an MPRIS player: pause, resume, next, previous."""
+        if action not in MPRIS_CALLS:
+            return {"error": f"this player cannot {action.replace('_', ' ')} from here"}
+        if await output("busctl", "--user", "call", bus, "/org/mpris/MediaPlayer2", MPRIS + ".Player",
+                        MPRIS_CALLS[action]) is None:
+            return {"error": "the player did not take it"}
+        wanted = {"pause": ("Paused", "Stopped"), "resume": ("Playing",)}.get(action)
+
+        async def look():
+            return next((p for p in await players() if p.get("bus") == bus), None)
+
+        now = await self.settled(look, lambda p: wanted is None or p.get("status") in wanted) or {}
+        return {"status": str(now.get("status") or "done").lower()} | named(now)
+
+    async def spotify(self):
+        """What Spotify's receiver holds (held()), or None."""
+        return held(await output(self.receiver, "ctl", "now", "--json")) if self.receiver else None
+
+    async def look(self):
+        heard = self.audible()
+        try:
+            info = await (self.of_stream() if heard else self.of_pause())
+        except Exception as e:  # noqa: BLE001 - whatever PipeWire or a player says, the music itself goes on
+            log(f"music: what plays could not be told ({e!r})")
+            info = {"playing": heard}
+        if info is not None and self.audible() == heard:
+            if (info.get("playing") or info.get("paused") or self.info.get("paused")) and \
+                    {k: v for k, v in info.items() if k != "position_s"} != \
+                    {k: v for k, v in self.info.items() if k != "position_s"}:
+                log(f"music: {told(info)}")
+            self.info, self.info_at = info, time.monotonic()
+
+    async def of_pause(self):
+        """Nothing sounds: all there can be is a track paused in Spotify's receiver while this speaker is its
+        device."""
+        track = await self.spotify() or {}
+        if track.get("status") != "paused" or not track.get("active"):
+            return {"playing": False}
+        return {"playing": False, "paused": True, "app": "Spotify"} | {k: v for k, v in track.items()
+                                                                       if k not in PRIVATE}
+
+    async def of_stream(self):
+        """Music sounds: whose stream it is and what that program says of it; None to let the last answer stand."""
+        dump, known = await asyncio.gather(output("pw-dump"), players())
+        streams = linked(dump, self.sink)
+        stream = streams[0] if streams else {}
+        player = self.player_of(stream, known)
+        ours = stream.get("binary") == RECEIVER
+        if player is None and ours:
+            player = await self.spotify()  # no MPRIS there: the receiver is asked itself
+        if not stream and player is None and self.info.get("playing"):
+            return None  # nothing is linked any more: the player has just stopped, and what it played still stands
+        info = {"playing": True} | {k: v for k, v in stream.items() if k not in ("pid", "binary")}
+        info |= {k: v for k, v in (player or {}).items() if k not in PRIVATE}
+        if ours and (player or {}).get("status") == "paused":
+            # paused a moment ago: its last sound has not faded from audible() yet
+            info = {"playing": False, "paused": True} | {k: v for k, v in info.items() if k != "playing"}
+        if info.get("title"):
+            info.pop("file", None)
+            info.pop("stream", None)
+        if len(streams) > 1:
+            info["also"] = [s.get("app") for s in streams[1:] if s.get("app")]
+        return info
+
+    def line(self):
+        """One line for a prompt, from the last look (at most INFO_EVERY_S old while music plays, PAUSED_EVERY_S
+        while it is paused)."""
+        muted = {"muted": True} if self.muted else {}
+        if self.info.get("paused") and time.monotonic() - self.info_at < 3 * PAUSED_EVERY_S:
+            return told(self.info | muted)
+        return told(({"playing": False} if not self.audible() else self.info if self.info.get("playing")
+                     else {"playing": True}) | muted)
+
+    def audible(self):
+        """Music is heard now: not the silence after it, in which the channel is still open."""
+        return self.sounding and time.monotonic() - self.last_sound < QUIET_S
+
     async def watch(self):
         while True:
             await asyncio.sleep(1)
+            age = time.monotonic() - self.info_at
+            if self.audible():
+                if age > INFO_EVERY_S:
+                    self.spawn(self.now_playing())  # so that a conversation's prompt has it without waiting
+            elif self.receiver and (self.info.get("playing") or self.info.get("paused") and age > PAUSED_EVERY_S):
+                # the music has just gone quiet, or is paused in Spotify's receiver: is a track still held there?
+                self.spawn(self.now_playing())
             if self.sounding and time.monotonic() - self.last_sound > self.idle:
                 log(f"music: nothing for {self.idle:g} s, over after {self.last_sound - self.since:.0f} s")
                 self.sounding = False

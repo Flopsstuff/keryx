@@ -18,7 +18,7 @@ Hermes' OpenAI-compatible API, turns the reply into speech with xAI TTS and stre
 | `voiceid/` | voice ID: recording the household, speaker embedding models, calibration, the live stand; makes the bundle the bridge's `keryx_bridge/voiceid.py` loads |
 | `tools/` | Mac bench tools: `converse.py` (the bridge pipeline over the board's USB sound card), `listen.py`, the mic-array `dashboard`, `xvf` control client |
 | `cad/` | printed parts (mic hat, encoder knob): Onshape FeatureScript features (`.fs`) and their STLs |
-| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice through a running bridge |
+| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice and work what plays (pause, next, mute…) through a running bridge |
 
 ## Documentation
 
@@ -171,7 +171,10 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself (`keryx_bridge/mcp.py`:
   the bridge is the client and knows nothing about any one server), and works the speaker itself, at once: volume, mute,
   a false wake, the end of the
-  conversation. Its prompt (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, whom
+  conversation, and the music: what is playing (`now_playing`), pause, resume, next, previous and shuffle
+  (`music_control`), playing a Spotify URI it found with an MCP server's search (`play_music`), and muting the music
+  while it goes on (`mute_music`, not the microphone's mute). Its prompt
+  (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
   the profile's config changes, never when a conversation starts: `keryx-bridge services`). Hermes' answer is spoken
@@ -202,15 +205,23 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   queue. How far and how fast, the music's level and the fade are five settings of the bridge (`KERYX_MUSIC_DUCK`
   in times, `_ATTACK`, `_RELEASE`, `_GAIN`, `_FADE`) that `music.sh` /
   `POST /keryx/music-settings` change while music plays (`music_set`), kept in `~/.local/state/keryx/music.json`.
-  Nothing in the bridge's pipeline knows of the music: in a conversation the XVF3800's echo cancellation is all
-  that keeps it out of the microphone;
+  Nothing in the bridge's audio pipeline knows of the music: in a conversation the XVF3800's echo cancellation is
+  all that keeps it out of the microphone. What plays the bridge does tell (`Music.now_playing`: the stream linked
+  to the sink from `pw-dump`, title and position from an MPRIS player through `busctl`, or from Spotify's receiver
+  through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there; looked up
+  every 5 s while music plays): to the live model in its prompt and through its tool, to Hermes in "Device status",
+  in `GET /keryx/status`. The same sources take orders (`Music.control`: the model's tools, `music.sh pause`,
+  `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|
+  shuffle|add-to-queue`, no Web API; the bridge asks it before and after, since `ctl` says nothing), an MPRIS player
+  for pause, resume, next and previous. The music's mute is the board's, for any source: `music_set` with a gain
+  nothing is heard at, back to the `gain` setting on unmute; not kept across a restart of the bridge;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,
   `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the bridge restarts),
   `POST /keryx/console` (a safe set of console commands, checked on the board), `POST /keryx/end`,
   `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log; Hermes labels a false wake with `wake_label.sh`
-  when told, as the prompt asks), `GET`/`POST /keryx/music-settings`.
+  when told, as the prompt asks), `GET`/`POST /keryx/music-settings`, `POST /keryx/music-control`.
 
 Hermes is reached only through its API server (`/v1/chat/completions`, streamed, with `hermes.tool.progress`
 events); per-request options go in `model_options`. Latency is dominated by Hermes' agent loop, not by the audio

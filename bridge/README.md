@@ -114,6 +114,7 @@ or a firewall shows up right there.
 | `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts; Hermes knows about these too |
 | `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button). Hermes knows about it and ends the conversation when you say it is over |
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
+| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|mute\|unmute`, `music play\|queue URI`, `./music.sh [...]` | work what plays (Spotify's receiver or an MPRIS player), play or queue a Spotify URI, or mute the music while it goes on (see Music) |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
 | `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id. Hermes does it when you tell Keryx it woke up by mistake |
 
@@ -260,7 +261,12 @@ user stops. Hermes only does the work:
   talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.
 - The speaker itself the model works at once, without Hermes: `set_volume` ("сделай потише" takes half a second,
   not the ten of a round trip through Hermes), `mute_microphone` (after its goodbye, for a time or until unmuted)
-  and `false_wake` (labels the wake in the wake log, as `wake_label.sh false` does, and stops listening).
+  and `false_wake` (labels the wake in the wake log, as `wake_label.sh false` does, and stops listening). And the
+  music the speaker plays ([Music](#music)): it knows what it is, from its prompt as the conversation begins and
+  from `now_playing` when asked; `music_control` pauses, resumes, skips forward and back and sets shuffle;
+  `play_music` plays a Spotify URI on the speaker or queues a track (the URI it gets from Spotify's search, a tool
+  of an MCP server); `mute_music` silences the music while it goes on, which is neither a pause nor the microphone's
+  mute.
 - A conversation ends as usual (silence, a stop phrase, the end command, the stop button, a false wake), and the
   model ends it itself after a goodbye (`end_conversation`).
 - When the live session cannot start (no sign-in, the subscription's limit, xAI away), that wake word gets the
@@ -386,12 +392,61 @@ The log shows the channel every 10 s: `board → music playing, 1180 ms queued (
 times, …`. `ran dry` counts the times the board's buffer emptied: the player paused, or Wi-Fi stalled for longer
 than the buffer.
 
+**What is playing.** The bridge tells, as far as its machine knows it: whether anything plays and for how long, the
+program whose stream is linked to the sink (`pw-dump`) with the tags it gave PipeWire (title, artist, album; for
+`pw-play` the file's name), and from an MPRIS player on the session bus (`busctl`) the title, artist, album,
+position and length. A player is taken for the stream's when it is the same process; a stream that says nothing of
+itself gets the only player that is playing. Spotify's receiver (Soloist) has no MPRIS, so when the stream is its
+own the bridge asks it itself (`soloist ctl now --json`: title, artist, album, position, length, the track's URI and
+the playlist or album it plays from), and asks it too when nothing sounds, since it alone knows of a track that is
+paused on this speaker. Only what is known is told:
+`{"playing": true, "for_s": 95, "app": "pw-play", "file": "song.mp3", "artist": "…"}`, with a player also `"title"`,
+`"album"`, `"position_s"`, `"duration_s"`, `"player"` (from Spotify `"uri"` and `"context"` instead of `"player"`);
+`{"playing": false}` otherwise, and with a track paused in Spotify
+`{"playing": false, "paused": true, "app": "Spotify", "title": …}`. It goes
+
+- to the live voice model: a line among its prompt's parameters (`Music from the speaker, as this conversation
+  began: playing, "Title" by Artist, at 1:23 of 3:35, from Player`) and the tool `now_playing` for a fresh answer
+  ("что сейчас играет?");
+- to Hermes, as a line of the "Device status" section, with every request;
+- to `GET /keryx/status`, as `now_playing` beside the plain `music` flag.
+
+While music plays the bridge looks every 5 s, and every 10 s while a track is paused in Spotify, so a
+conversation's prompt never waits for it; the log says when what plays changes (`music: playing, …`,
+`music: paused in Spotify: …`).
+
+**Working what plays.** The same sources take orders, from the live voice model (`music_control`, `play_music`),
+from `./music.sh` and from `POST /keryx/music-control`:
+
+| Order | What it does | Who carries it out |
+|---|---|---|
+| `./music.sh pause`, `resume` | pause what plays; resume what was paused, also after the channel has closed | Spotify's receiver over its local control (`soloist ctl pause` / `play`), or an MPRIS player (`busctl`) |
+| `./music.sh next`, `previous` | the next track; the previous one, or the start of this one when there is none | the same |
+| `./music.sh shuffle_on`, `shuffle_off` | shuffle | Spotify's receiver |
+| `./music.sh play spotify:album:<ID>` | play a Spotify track, album, artist or playlist on the speaker, in place of what plays; the speaker becomes Spotify's active device by itself | Spotify's receiver (`soloist ctl play <uri>`) |
+| `./music.sh queue spotify:track:<ID>` | add a track after what plays | Spotify's receiver |
+| `./music.sh mute`, `unmute` | silence the music while it goes on, and bring it back | the board: the bridge sends it a level at which nothing is heard (`music_set`) |
+
+- Nothing of this goes through Spotify's Web API: the receiver is on the same machine, and an order takes 0.1–0.9 s
+  with the look at what came of it. `soloist ctl` itself says nothing, so the bridge asks the receiver before
+  (is there anything to pause, is there a next track) and after (which track it is now), and answers with that:
+  `{"status": "paused", "title": "…", "artist": "…"}`, `{"status": "there is no next track", …}`,
+  `{"error": "…"}`. What plays from anything else (`pw-play`) cannot be worked: the answer says so.
+- Finding music is not the receiver's job: the model searches Spotify with the tools of an MCP server
+  ([MCP servers for the voice model](#mcp-servers-for-the-voice-model): `search`, the user's playlists and saved
+  tracks are enough) and gives the URI to `play_music`.
+- The mute is the speaker's, not the player's: it works for whatever plays, leaves Spotify's own volume where the
+  user put it, and comes back at the `gain` setting, also one changed meanwhile. Keryx's voice is not affected.
+  It lasts until `unmute`, until new music is asked for with `play`, or until the bridge restarts; while it is on,
+  `now_playing`, the prompt's line and the answers to orders say `muted`.
+
 ## HTTP control
 
 On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
 
 - `GET /keryx/status` — `{"connected": …, "id": …, "firmware": …, "volume": …, "conversation": …,
-  "hermes_session": …, "hermes_idle_s": …}`
+  "music": true|false, "now_playing": {…}, "hermes_session": …, "hermes_idle_s": …}` (`now_playing`: what plays, see
+  [Music](#music))
 - `POST /keryx/volume` with `{"value": 0..100}` or `{"delta": n}` — answers with the volume the board reports back
 - `POST /keryx/say` with `{"text": "…"}` and optionally `{"volume": 0..100}` or `{"volume_delta": ±n}` (from the
   board's volume) — says it on the board and answers
@@ -403,9 +458,12 @@ On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
   the board runs only a safe set of commands (see `firmware/README.md`)
 - `POST /keryx/end`, optionally with `{"now": true}` — ends the conversation once the answer in progress has been
   played, or at once; answers right away with `{"conversation": …, "ends": "after the answer"|"now"|null}`
-- `GET /keryx/music-settings` — `{"duck": 4, "attack": 30, "release": 400, "gain": -6, "fade": 200}`, how music is
-  mixed with the voice (see Music); `POST /keryx/music-settings` with any of the five changes them at once and for
-  good, and answers with all five
+- `GET /keryx/music-settings` — `{"duck": 4, "attack": 30, "release": 400, "gain": -6, "fade": 200,
+  "muted": false}`, how music is mixed with the voice (see Music); `POST /keryx/music-settings` with any of the five
+  settings changes them at once and for good, and answers the same way
+- `POST /keryx/music-control` with `{"action": "pause"}` (or `resume`, `next`, `previous`, `shuffle_on`,
+  `shuffle_off`, `mute`, `unmute`), or `{"action": "play", "uri": "spotify:album:…"}` (or `queue`) — an order to
+  what plays, or the music's mute; answers with what came of it, 409 with `{"error": …}` when it could not be done
 - `GET /keryx/music` — the board's: the music as the body, while some plays (see Music)
 - `GET /keryx/wakes?count=N` — the latest wakes in the wake log, newest first
 - `POST /keryx/wake-label` with `{"label": "false"|"true"|null}` and optionally `{"id": "…"}` — labels a wake (the
