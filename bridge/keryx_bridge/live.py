@@ -36,6 +36,7 @@ Keryx" made of its own words (or of nothing) is its echo interrupting it.
 import asyncio
 import base64
 import collections
+import fnmatch
 import json
 import os
 import pathlib
@@ -268,6 +269,17 @@ def earlier(history, now, but=None):
     return "\n".join(reversed(kept))
 
 
+def chosen(name, selection):
+    """Whether Hermes may use a server's tool, by the profile's `tools` of that server: only what `include` names
+    when there is one, else all but what `exclude` names; exact names or fnmatch patterns, as Hermes takes them."""
+    selection = selection if isinstance(selection, dict) else {}
+    include, exclude = ([p] if isinstance(p, str) else [str(x) for x in p or []]
+                        for p in (selection.get("include"), selection.get("exclude")))
+    if include:
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in include)
+    return not any(fnmatch.fnmatchcase(name, pattern) for pattern in exclude)
+
+
 class Services:
     """What is connected to Hermes, for the model's prompt: the MCP servers switched on in its profile, each with a
     line on what it is for and the names of some of its tools. The model then knows a service when the user names
@@ -278,8 +290,10 @@ class Services:
     server's tools, and Hermes itself for the one line on each. A conversation only reads what is in memory. The
     collection runs again, in the background, when the profile's config.yaml has changed, and then asks only the
     servers that are new or changed (or that did not answer last time, when the bridge starts); `keryx-bridge
-    services --refresh` asks them all. A description changed by hand in the file is kept as long as the server's
-    entry in Hermes is the same; an empty one is asked for again."""
+    services --refresh` asks them all. Of a server's tools only those the profile lets Hermes use count (its
+    `tools.include` / `tools.exclude`): the model is told what Hermes can do with a service, not all the service
+    could. A description changed by hand in the file is kept as long as the server's entry in Hermes and that set
+    of tools are the same; an empty one is asked for again."""
 
     def __init__(self):
         self.servers = None  # as in the file; None: not read yet
@@ -368,8 +382,11 @@ class Services:
             probe = got.get("probe") if isinstance(got, dict) else None
             if not probe or not probe.get("ok"):
                 raise RuntimeError(str((probe or {}).get("error") or "no answer")[:200])
-            server["tools"] = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
-            server["error"] = None
+            tools = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
+            tools = [t for t in tools if chosen(t[0], got.get("tools"))]
+            if [name for name, _ in tools] != [name for name, _ in server["tools"]]:
+                server["description"] = ""  # it described other tools: Hermes is asked again
+            server["tools"], server["error"] = tools, None
         except (OSError, ValueError, RuntimeError) as e:
             server["error"] = str(e)[:200]  # what it gave before stays
             log(f"live: the MCP server {server['name']} did not give its tools: {server['error']}")

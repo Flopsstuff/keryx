@@ -188,8 +188,8 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   (`new_session` does it when the user asks, and deletes the conversation's items at xAI too);
 - the system prompt (`keryx_bridge/prompts/voice.md` unless `KERYX_SYSTEM_PROMPT[_PATH]`) ends with a "Device
   status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
-  `set_volume.sh` / `say.sh` / `mute.sh` so Hermes on the same host can use them, and the date and time (last, so
-  that the rest stays the same between requests);
+  `set_volume.sh` / `say.sh` / `mute.sh` / `music.sh` so Hermes on the same host can use them, what music plays,
+  and the date and time (last, so that the rest stays the same between requests);
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
   in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. In
   live mode the realtime model is told too, with the same tag as a line of the conversation: first from the wake
@@ -220,7 +220,13 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   itself is not part of the bridge: its receiver (Soloist, a closed binary, playing into the sink) and a
   third-party MCP server for search are set up by hand as confined systemd user units (`bridge/spotify/`,
   bridge/README.md "Spotify"); their keys, tokens and device ids live only in untracked files
-  (`~/.config/keryx/spotify.env`, `mcp.json`);
+  (`~/.config/keryx/spotify.env`, `mcp.json`). Hermes has that MCP server in its profile with the tools that find
+  and play, so that it can play in a chat too, where no bridge is in between: there the steps (search, then play on
+  the Connect device named Keryx) are a short section of the profile's `SOUL.md`, Hermes' bundled `spotify` skill
+  is disabled and its tool search is off, without which the agent often declined to play (bridge/README.md
+  "Spotify", step 5). In the bridge's requests the "Device status" lines say the same (`MUSIC_LINES` in
+  `server.py`) and name `music.sh` for what only the speaker does (`mute`, `unmute`, `now`). The services
+  the voice model is told Hermes has count only the tools the profile's `tools.include` / `exclude` leave it;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,

@@ -119,6 +119,14 @@ BRIDGE_LINES = [
     "the same scale as the volume above, and --volume -20 / +10 that far from it, without changing it: use a low "
     "one at night or when asked to be quiet)",
 ] if INSTALLED else [])
+# and the music, where the bridge has any (music.py): the same orders the live voice model gives with its own tools
+MUSIC_LINES = [
+    "music control: this speaker is the Spotify Connect device named Keryx. Play, pause, skip and queue with your "
+    "Spotify tools (search, then play), always on that device, so that the music comes out of this speaker. "
+    f"What belongs to the speaker itself is {REPO}/music.sh: `mute` / `unmute` silence the music without stopping "
+    "it (the microphone is another thing), `now` prints what plays from any source and what comes next, and without "
+    "arguments it prints how the music is mixed with your voice. Each answers with what came of it",
+] if INSTALLED else []
 
 
 class BoardMic:
@@ -207,8 +215,9 @@ class Link:
                          if self.muted and self.muted_until else "")
                 lines.append(f"microphone: {'muted' + until if self.muted else 'on'}")
         # after the lines that never change, so that those stay the same from one request to the next
-        return lines + BRIDGE_LINES + ([f"music playing from this speaker now: {self.music_line()}"]
-                                       if self.ws is not None and self.music and self.music_line is not None else [])
+        return (lines + BRIDGE_LINES + (MUSIC_LINES if self.music_control is not None else [])
+                + ([f"music playing from this speaker now: {self.music_line()}"]
+                   if self.ws is not None and self.music and self.music_line is not None else []))
 
     async def set_mute(self, value):
         """Mutes or unmutes the microphone; returns the state the board reports back, or None after 2 s."""
