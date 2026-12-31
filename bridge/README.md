@@ -470,10 +470,11 @@ URI (the receiver, locally); pause, next and the rest never leave the machine.
    there too generate a *Spotify Soloist API Key*, which is personal to the account that will play.
 2. The receiver: download Soloist for Linux aarch64 (its repository says where), unpack it into
    `~/.local/opt/soloist/`, put [`spotify/wait-sink.sh`](spotify/wait-sink.sh) beside it, and save the key:
-   `echo "$KEY" | ~/.local/opt/soloist/soloist setup-api-key`. Install
-   [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit. Then, once, pick the
-   device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that session in
-   `~/.local/share/soloist` and logs in by itself from then on.
+   `echo "$KEY" | ~/.local/opt/soloist/soloist setup-api-key`. Make its two writable directories,
+   `mkdir -p ~/.local/share/soloist ~/.cache/soloist` (the confined unit binds them and does not start without
+   them), and install [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit.
+   Then, once, pick the device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that
+   session in `~/.local/share/soloist` and logs in by itself from then on.
 3. The MCP server: `python3 -m venv ~/.local/share/spotify-mcp/venv`, then install `mcp-server-spotify` into it,
    pinned to a version whose code you have read (0.5.0 here: it talks only to `accounts.spotify.com` and
    `api.spotify.com` and keeps its tokens in `~/.spotify-mcp/`). Its settings go to `~/.config/keryx/spotify.env`
