@@ -311,17 +311,26 @@ static void send_hello(void)
     send_json(msg);
 }
 
-// {"type":"music",…}: every MUSIC_REPORT_MS while the channel is open, and once when it has closed.
+// {"type":"music",…}: when the channel has opened, every MUSIC_REPORT_MS while it is open, and once when it has
+// closed. A channel that came and went between two looks of this task (a refused connection or a 4xx takes less
+// than its 20 ms) is told of as well, by the count of channels ended: only that report makes the bridge try again.
 static void send_music(void)
 {
     static bool was_open;
+    static uint32_t ended_seen;
     static int64_t sent_us;
     keryx_music_status_t m;
     keryx_music_status(&m);
+    if (state != LINK_READY) {
+        was_open = false;
+        ended_seen = m.ended_count;  // the bridge starts the music itself when it is back
+        return;
+    }
     const int64_t now = esp_timer_get_time();
-    const bool due = now - sent_us >= MUSIC_REPORT_MS * 1000LL;
-    if (state != LINK_READY || (!m.open && !was_open) || (m.open && was_open && !due)) {
-        was_open = was_open && state == LINK_READY;
+    const bool closed = !m.open && (was_open || m.ended_count != ended_seen);
+    const bool due = m.open && (!was_open || now - sent_us >= MUSIC_REPORT_MS * 1000LL);
+    ended_seen = m.ended_count;
+    if (!closed && !due) {
         return;
     }
     was_open = m.open;

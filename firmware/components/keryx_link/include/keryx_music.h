@@ -31,6 +31,7 @@ typedef struct {
     uint32_t skipped_ms;  // dropped because more than MUSIC_MAX_MS were queued
     uint32_t bytes;    // received on this channel
     const char *ended;    // why the last channel closed, or NULL while it is open
+    uint32_t ended_count; // channels that have ended: it tells of one that came and went between two looks
 } keryx_music_status_t;
 
 // The buffer (PSRAM) and the task; from keryx_link_start.

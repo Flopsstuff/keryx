@@ -239,7 +239,7 @@ are PCM16 little-endian mono.
 | bridge → board | `{"type":"music_start","rate":48000,"gain_db":-6,"duck_db":12,"attack_ms":30,"release_ms":400,"fade_ms":200}` | music is playing: open the music channel (below), with these settings (each optional: one that is missing stays as it was). Only to a board whose `hello` had `"music"` |
 | bridge → board | `{"type":"music_set","duck_db":9.5}` | any of those five settings, at any time: they act at once, also on music that is playing. A `hello` with `"music":2` or more takes it |
 | bridge → board | `{"type":"music_stop"}` | close it: what is queued fades out over `fade_ms`, the rest is dropped |
-| board → bridge | `{"type":"music","open":true,"playing":true,"buffered_ms":1180,"low_ms":940,"ppm":-35,"ran_dry":0,"skipped_ms":0,"bytes":…}` | every 10 s while the channel is open, and once with `"open":false,"ended":"…"` when it has closed |
+| board → bridge | `{"type":"music","open":true,"playing":true,"buffered_ms":1180,"low_ms":940,"ppm":-35,"ran_dry":0,"skipped_ms":0,"bytes":…}` | every 10 s while the channel is open, and once with `"open":false,"ended":"…"` when it has closed, also when it failed at once (the bridge asks again on that report, unless it ended as `"stopped"`) |
 
 **The music channel** (`components/keryx_link/keryx_music.c`) is a second TCP connection, open only while music
 plays: on `music_start` the board sends `GET <bridge path>/music` (HTTP/1.0, `Authorization: Bearer <token>`) to the

@@ -63,6 +63,7 @@ static volatile float duck_down = 1000.0f / (ATTACK_MS * MUSIC_RATE), duck_up = 
 static volatile float fade_step = 1000.0f / (FADE_MS * MUSIC_RATE);  // per frame: the fade in and the fade out
 static volatile uint32_t bytes_in, ran_dry, skipped_ms;
 static const char *volatile ended = "never opened";
+static volatile uint32_t ended_count;  // channels that have ended
 
 // playback task only
 static bool playing;
@@ -98,6 +99,7 @@ void keryx_music_status(keryx_music_status_t *status)
     status->skipped_ms = skipped_ms;
     status->bytes = bytes_in;
     status->ended = channel_open ? NULL : ended;
+    status->ended_count = ended_count;  // read after `open`, and written before it: see music_task
 }
 
 void keryx_music_reported(void)
@@ -319,6 +321,7 @@ static void music_task(void *arg)
         keryx_console_printf("music: opening the channel\n");
         const char *why = run(url, token);
         ended = why;
+        ended_count++;  // before channel_open: whoever sees the channel closed has the count that says so
         flush_req = true;
         channel_open = false;
         keryx_console_printf("music: channel closed (%s), %u bytes, ran dry %u times, skipped %u ms\n", why,
