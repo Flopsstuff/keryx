@@ -6,18 +6,22 @@
  *                     {"type":"volume","value":0..100}, {"type":"mute","value":bool} (after every change,
  *                     whoever made it, and when asked), {"type":"stop"} (end the conversation: the stop button),
  *                     {"type":"console","id":…,"output":…} (what a console line printed),
+ *                     {"type":"music","open":bool,…} (how the music channel is doing: keryx_music.h),
  *                     binary: PCM16 LE 16 kHz mono (ASR beam) in 20 ms frames, from a wake until listen_stop
  *   bridge -> board   {"type":"ready"}, {"type":"listen_stop"}, {"type":"sound","name":…},
  *                     {"type":"play_start","rate":24000|16000}, binary PCM16 LE mono, {"type":"play_end"},
  *                     {"type":"play_stop"}, {"type":"volume","value":0..100} or {"type":"volume","delta":±n},
  *                     {"type":"mute","value":bool}; either without value asks for the current one;
- *                     {"type":"console","id":…,"line":…} (a console command, run if the application allows it)
+ *                     {"type":"console","id":…,"line":…} (a console command, run if the application allows it),
+ *                     {"type":"music_start","rate":48000,"gain_db":…,"duck_db":…,"attack_ms":…,"release_ms":…,
+ *                     "fade_ms":…}, {"type":"music_set",…} (any of those five, at any time), {"type":"music_stop"}
  *
  * Beside it, every detection of the wake word goes to the bridge as an HTTP POST <bridge URL>/wake-clip (ws → http)
  * with the token: the last 3 s the wake word heard before it fired (16 kHz PCM16 LE, R), for training it.
  *
  * The bridge's URL and token come from keryx_net. Wi-Fi power save is off from a wake or a play_start (the bridge may
- * start an answer on its own) until 5 s after the stream and the playback have ended.
+ * start an answer on its own) until 5 s after the stream and the playback have ended, and while the music channel
+ * is open.
  */
 #pragma once
 

@@ -49,6 +49,7 @@
 #include "freertos/task.h"
 #include "keryx_console.h"
 #include "keryx_link.h"
+#include "keryx_music.h"
 #include "keryx_net.h"
 #include "keryx_ota.h"
 #include "keryx_panel.h"
@@ -540,6 +541,9 @@ static void playback_task(void *arg)
             peak = level > peak ? level : peak;
         }
         host_peak = peak > host_peak ? peak : host_peak;
+        // music from the bridge, added only now: it is not the answer the thinking sound waits for. It is turned
+        // down while a conversation is on or Keryx speaks
+        keryx_music_mix(bridge, BLOCK_FRAMES, keryx_link_streaming() || keryx_link_playing());
         if (thinking_requested && (host_peak > HOST_AUDIBLE ||
                                    esp_timer_get_time() - thinking_started_us > THINKING_MAX_MS * 1000LL)) {
             thinking_requested = false;  // the answer has started, or nobody stopped it
@@ -559,7 +563,7 @@ static void playback_task(void *arg)
         int32_t gain = speaker_gain;
         const int32_t reference = ref_gain;
         for (int f = 0; f < BLOCK_FRAMES; f++) {
-            int32_t sound = bridge[f];  // the bridge's answer, mono, not under the host's volume
+            int32_t sound = bridge[f];  // the bridge's answer and its music, mono, not under the host's volume
             if (shot_pos < shot_len) {
                 sound += shot[shot_pos++];
             }

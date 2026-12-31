@@ -113,6 +113,7 @@ or a firewall shows up right there.
 | `keryx-bridge console LINE`, `./console.sh LINE` | run a command on the board's console over Wi-Fi and print its answer, e.g. `ring brightness night 5 22:00`, `status`, `config`; only a safe set (the rest needs the board on USB). Hermes knows about it |
 | `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts; Hermes knows about these too |
 | `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button). Hermes knows about it and ends the conversation when you say it is over |
+| `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
 | `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id. Hermes does it when you tell Keryx it woke up by mistake |
 
@@ -348,6 +349,43 @@ to read the topic; give the agents one that can only publish to it.
 
 `keryx-bridge check` tries the topic, and the log says why a message was not said (`ntfy: … not said: quiet hours`).
 
+## Music
+
+Whatever plays into the PipeWire sink `keryx` on the bridge's machine comes out of the speaker. The bridge makes that
+sink itself (it runs `pw-record` as one), so it is there while the bridge runs and needs no PipeWire configuration:
+
+```bash
+pw-play --target keryx song.mp3          # or any player set to the output device "Keryx"
+```
+
+PipeWire brings what it gets to 48 kHz mono (the board has one speaker). Nothing is sent while nothing plays: at the
+first sound the bridge tells the board to open its music channel, a second connection beside the WebSocket, and
+after `KERYX_MUSIC_IDLE` (`10s`) of silence to close it, so an idle board sleeps as before. Music starts a good
+second after the player does, and stops as much after it: the board keeps 1.2 s queued against Wi-Fi's stalls. It
+fades in when it starts and out when it ends, also when the player is simply stopped or paused.
+
+- The board mixes the music with Keryx's voice and makes it quieter from the wake word until the conversation is
+  over, and while Keryx says something on its own. Five settings shape the mix, each changed with `./music.sh` (or
+  `keryx-bridge music`, or `POST /keryx/music-settings`) while music plays: the board follows at once.
+
+  | Setting | | Default | In `bridge.env` |
+  |---|---|---|---|
+  | `./music.sh duck 4` | how many times quieter the music gets during a conversation (`1`: not at all; `4` is 12 dB) | 4 | `KERYX_MUSIC_DUCK` |
+  | `./music.sh attack 30` | about how many ms it takes to go down (`0`: at once) | 30 | `KERYX_MUSIC_ATTACK` |
+  | `./music.sh release 400` | about how many ms it takes to come back | 400 | `KERYX_MUSIC_RELEASE` |
+  | `./music.sh gain -6` | the music's level against the answers', dB, 0 or lower; the board's volume acts on both | -6 | `KERYX_MUSIC_GAIN` |
+  | `./music.sh fade 200` | how many ms the music takes to fade in when it starts and out when it ends (`0`: a cut; up to 2000) | 200 | `KERYX_MUSIC_FADE` |
+
+  `./music.sh` alone prints them. What was changed this way is kept in `~/.local/state/keryx/music.json` and from
+  then on wins over `bridge.env`; delete the file to go back to the settings there.
+- `KERYX_MUSIC_SINK` names the sink (`keryx`); `KERYX_MUSIC=off` turns all of this off. It is off by itself where
+  there is no `pw-record` (a Mac).
+- The board must run a firmware that plays music (its `hello` says so; the log tells when it does not).
+
+The log shows the channel every 10 s: `board → music playing, 1180 ms queued (at least 940), -35 ppm, ran dry 0
+times, …`. `ran dry` counts the times the board's buffer emptied: the player paused, or Wi-Fi stalled for longer
+than the buffer.
+
 ## HTTP control
 
 On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
@@ -365,6 +403,10 @@ On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
   the board runs only a safe set of commands (see `firmware/README.md`)
 - `POST /keryx/end`, optionally with `{"now": true}` — ends the conversation once the answer in progress has been
   played, or at once; answers right away with `{"conversation": …, "ends": "after the answer"|"now"|null}`
+- `GET /keryx/music-settings` — `{"duck": 4, "attack": 30, "release": 400, "gain": -6, "fade": 200}`, how music is
+  mixed with the voice (see Music); `POST /keryx/music-settings` with any of the five changes them at once and for
+  good, and answers with all five
+- `GET /keryx/music` — the board's: the music as the body, while some plays (see Music)
 - `GET /keryx/wakes?count=N` — the latest wakes in the wake log, newest first
 - `POST /keryx/wake-label` with `{"label": "false"|"true"|null}` and optionally `{"id": "…"}` — labels a wake (the
   latest without an id) and answers with it

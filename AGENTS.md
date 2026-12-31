@@ -18,7 +18,7 @@ Hermes' OpenAI-compatible API, turns the reply into speech with xAI TTS and stre
 | `voiceid/` | voice ID: recording the household, speaker embedding models, calibration, the live stand; makes the bundle the bridge's `keryx_bridge/voiceid.py` loads |
 | `tools/` | Mac bench tools: `converse.py` (the bridge pipeline over the board's USB sound card), `listen.py`, the mic-array `dashboard`, `xvf` control client |
 | `cad/` | printed parts (mic hat, encoder knob): Onshape FeatureScript features (`.fs`) and their STLs |
-| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake through a running bridge |
+| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice through a running bridge |
 
 ## Documentation
 
@@ -134,7 +134,9 @@ image, and why `partitions.csv` must keep NVS at 0x9000 (then two 3 MB OTA slots
 **Board ⇄ bridge protocol v1** is defined in two places that must change together: `firmware/README.md` ("Bridge
 protocol v1", the `keryx_link` component) and the docstring of `bridge/keryx_bridge/server.py`. JSON text frames for
 control (`hello`/`ready`, `wake`, `listen_stop`, `play_start`/`play_end`/`play_stop`, `played`, `sound`, `volume`,
-`mute`, `stop`, `console`); binary frames for 16 kHz PCM up and 24 or 16 kHz PCM down (the `rate` of `play_start`).
+`mute`, `stop`, `console`, `music_start`/`music_set`/`music_stop`, `music`); binary frames for 16 kHz PCM up and 24
+or 16 kHz PCM down (the `rate` of `play_start`). Music does not go through the WebSocket: on `music_start` the board
+opens a second TCP connection, `GET /keryx/music`, and plays its body (48 kHz mono PCM), mixed with the answers.
 Beside it, at every detection the board POSTs the last 3 s the wake word heard (R) to `/keryx/wake-clip`, which the
 bridge keeps in its wake log (`keryx_bridge/wakelog.py`, `~/.local/share/keryx/wakes`) for training the wake word, and
 has xAI transcribe with the wake phrase as key terms (`keryx_bridge/wakecheck.py`, `KERYX_WAKE_CHECK`): without
@@ -192,13 +194,22 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
   code, docs or the prompt;
+- music (`keryx_bridge/music.py`): the bridge runs `pw-record` as a PipeWire sink, `keryx`, and what plays into it
+  goes to the board over the music channel, open only from the first sound until 10 s of silence. The board
+  (`components/keryx_link/keryx_music.c`) keeps 1.2 s queued, resamples to its own clock by the queue's level, and
+  turns the music down while a conversation is on, and fades it in at its start and out with the last of its
+  queue. How far and how fast, the music's level and the fade are five settings of the bridge (`KERYX_MUSIC_DUCK`
+  in times, `_ATTACK`, `_RELEASE`, `_GAIN`, `_FADE`) that `music.sh` /
+  `POST /keryx/music-settings` change while music plays (`music_set`), kept in `~/.local/state/keryx/music.json`.
+  Nothing in the bridge's pipeline knows of the music: in a conversation the XVF3800's echo cancellation is all
+  that keeps it out of the microphone;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,
   `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the bridge restarts),
   `POST /keryx/console` (a safe set of console commands, checked on the board), `POST /keryx/end`,
   `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log; Hermes labels a false wake with `wake_label.sh`
-  when told, as the prompt asks).
+  when told, as the prompt asks), `GET`/`POST /keryx/music-settings`.
 
 Hermes is reached only through its API server (`/v1/chat/completions`, streamed, with `hermes.tool.progress`
 events); per-request options go in `model_options`. Latency is dominated by Hermes' agent loop, not by the audio

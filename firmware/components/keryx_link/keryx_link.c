@@ -19,6 +19,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "keryx_console.h"
+#include "keryx_music.h"
 #include "keryx_net.h"
 #include "lwip/sockets.h"
 
@@ -36,6 +37,7 @@ static const char *TAG = "link";
 #define PLAY_PRIME_MS 150           // queued before the bridge's audio starts playing
 #define FADE_FRAMES 480             // 10 ms at 48 kHz, on play_stop
 #define POWER_SAVE_AFTER_MS 5000    // Wi-Fi power save comes back this long after a conversation
+#define MUSIC_REPORT_MS 10000       // how the music channel is doing, to the bridge
 #define TAPS_PER_PHASE 24           // upsampler: 48 taps for 24 kHz, 72 for 16 kHz
 #define TEXT_MAX 1024
 #define URL_MAX 201
@@ -170,6 +172,22 @@ static void handle_message(const char *text)
         }
     } else if (strcmp(type->valuestring, "play_end") == 0) {
         play_ending = true;
+    } else if (strcmp(type->valuestring, "music_start") == 0 || strcmp(type->valuestring, "music_set") == 0) {
+        // the music's settings come with either, each of them only if it is there
+        const bool start = strcmp(type->valuestring, "music_start") == 0;
+        float values[5];
+        const char *const names[5] = {"gain_db", "duck_db", "attack_ms", "release_ms", "fade_ms"};
+        for (int i = 0; i < 5; i++) {
+            const cJSON *value = cJSON_GetObjectItem(msg, names[i]);
+            values[i] = cJSON_IsNumber(value) ? (float)value->valuedouble : NAN;
+        }
+        keryx_music_set(values[0], values[1], values[2], values[3], values[4]);
+        if (start) {
+            const cJSON *rate = cJSON_GetObjectItem(msg, "rate");
+            keryx_music_start(url, token, cJSON_IsNumber(rate) ? rate->valueint : 0);
+        }
+    } else if (strcmp(type->valuestring, "music_stop") == 0) {
+        keryx_music_stop();
     } else if (strcmp(type->valuestring, "volume") == 0) {
         const cJSON *value = cJSON_GetObjectItem(msg, "value"), *delta = cJSON_GetObjectItem(msg, "delta");
         if (callbacks.volume != NULL && cJSON_IsNumber(value)) {
@@ -223,6 +241,7 @@ static void on_ws_event(void *arg, esp_event_base_t base, int32_t id, void *even
         if (play_open) {
             play_stop_req = true;
         }
+        keryx_music_stop();  // the bridge starts it again when we are back
         break;
     case WEBSOCKET_EVENT_DATA:
         if (data->payload_offset == 0 && data->op_code != 0) {
@@ -287,6 +306,39 @@ static void send_hello(void)
     }
     if (keryx_console_journal_saved()) {
         cJSON_AddTrueToObject(msg, "saved_log");  // the bridge reads it with `log saved`, then clears it
+    }
+    cJSON_AddNumberToObject(msg, "music", 2);  // this firmware plays music: music_start, music_stop; 2: music_set
+    send_json(msg);
+}
+
+// {"type":"music",…}: every MUSIC_REPORT_MS while the channel is open, and once when it has closed.
+static void send_music(void)
+{
+    static bool was_open;
+    static int64_t sent_us;
+    keryx_music_status_t m;
+    keryx_music_status(&m);
+    const int64_t now = esp_timer_get_time();
+    const bool due = now - sent_us >= MUSIC_REPORT_MS * 1000LL;
+    if (state != LINK_READY || (!m.open && !was_open) || (m.open && was_open && !due)) {
+        was_open = was_open && state == LINK_READY;
+        return;
+    }
+    was_open = m.open;
+    sent_us = now;
+    keryx_music_reported();
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddStringToObject(msg, "type", "music");
+    cJSON_AddBoolToObject(msg, "open", m.open);
+    cJSON_AddBoolToObject(msg, "playing", m.playing);
+    cJSON_AddNumberToObject(msg, "buffered_ms", m.buffered_ms);
+    cJSON_AddNumberToObject(msg, "low_ms", m.low_ms);
+    cJSON_AddNumberToObject(msg, "ppm", m.ppm);
+    cJSON_AddNumberToObject(msg, "ran_dry", m.ran_dry);
+    cJSON_AddNumberToObject(msg, "skipped_ms", m.skipped_ms);
+    cJSON_AddNumberToObject(msg, "bytes", m.bytes);
+    if (m.ended != NULL) {
+        cJSON_AddStringToObject(msg, "ended", m.ended);
     }
     send_json(msg);
 }
@@ -406,10 +458,11 @@ static void link_task(void *arg)
             if (streaming && state == LINK_READY) {
                 send_audio();
             }
+            send_music();
         }
         xSemaphoreGive(client_lock);
 
-        if (streaming || play_open) {
+        if (streaming || play_open || keryx_music_open()) {
             // also for answers the bridge starts on its own, with no wake before them (Hermes speaking first)
             power_save(false);
             last_activity_us = now;
@@ -517,7 +570,7 @@ esp_err_t keryx_link_start(const keryx_link_callbacks_t *cb)
     client_lock = xSemaphoreCreateMutex();
     console_replies = xQueueCreate(4, sizeof(console_reply_t));
     if (up_ring == NULL || clip_ring == NULL || clip_buf == NULL || play_src == NULL || client_lock == NULL ||
-        console_replies == NULL) {
+        console_replies == NULL || keryx_music_init() != ESP_OK) {
         return ESP_ERR_NO_MEM;
     }
     // the stack in PSRAM, like the link task's
