@@ -582,11 +582,14 @@ class Music:
             if await output(self.receiver, "ctl", "play", uri) is None:
                 return {"error": "Spotify's receiver did not take it"}
             was = before.get("uri"), before.get("context_uri")
-            # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was
-            now = await self.settled(self.spotify, lambda s: s.get("status") in GOING and (
-                uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
-                or (s.get("uri"), s.get("context_uri")) != was))
-            if not now or now.get("status") not in GOING:
+
+            def started(s):
+                # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was
+                return s.get("status") in GOING and (
+                    uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
+                    or (s.get("uri"), s.get("context_uri")) != was)
+            now = await self.settled(self.spotify, started)
+            if not now or not started(now):  # settled() gives its last answer also when the time is up
                 return {"error": "Spotify did not start it: the receiver may be offline, or the URI is not playable"}
             return {"status": "playing"} | named(now)
         if not before:
@@ -607,8 +610,8 @@ class Music:
                 return {"status": "already playing"} | named(before)
             await output(self.receiver, "ctl", "play")  # this also makes the speaker Spotify's active device again
             now = await self.settled(self.spotify, lambda s: s.get("status") in GOING and s.get("active")) or {}
-            return ({"status": "playing"} if now.get("status") in GOING
-                    else {"error": "Spotify did not resume it"}) | named(now or before)
+            return ({"status": "playing"} if now.get("status") in GOING and now.get("active")
+                    else {"error": "Spotify did not resume it on this speaker"}) | named(now or before)
         if action in ("next", "previous"):
             if action == "next" and "skip_next" not in can:
                 return {"status": "there is no next track"} | named(before)
