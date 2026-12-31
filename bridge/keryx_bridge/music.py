@@ -324,6 +324,7 @@ class Music:
         self.info, self.info_at = {"playing": False}, 0.0  # what now_playing last told, and when
         self.looking = None  # the look under way, shared by those who ask meanwhile
         self.receiver = receiver_program()  # Spotify's receiver, asked for its track; None where there is none
+        self.last_bus = None  # the MPRIS player that sounded here last, by its bus name; None for anything else
         self.muted = False  # the music is muted on the board (MUTED_DB): until unmuted, or the bridge restarts
 
     def load(self):
@@ -537,10 +538,16 @@ class Music:
                 return "receiver", None
             player = self.player_of(stream, known)
             return ("mpris", player["bus"]) if player else (None, stream.get("app") or "a program without controls")
-        # nothing sounds: what is paused can be resumed, in the receiver or in the one player that is paused
+        # nothing sounds: what is paused can be resumed. First the player that sounded here last, if it is the one
+        # paused (Spotify's receiver would otherwise take a "resume" meant for it, and pull the account's playback
+        # over from wherever it is). Then the receiver, also when it is not Spotify's device now: after a restart
+        # it is not, and resuming is what makes it so. Only then the one player that happens to be paused: a media
+        # session on this machine's desktop is not what the speaker was playing.
+        paused = [p for p in await players() if p.get("status") == "Paused"]
+        if self.last_bus and any(p["bus"] == self.last_bus for p in paused):
+            return "mpris", self.last_bus
         if self.receiver and await self.spotify():
             return "receiver", None
-        paused = [p for p in await players() if p.get("status") == "Paused"]
         return ("mpris", paused[0]["bus"]) if len(paused) == 1 else (None, None)
 
     @staticmethod
@@ -671,6 +678,7 @@ class Music:
             player = await self.spotify()  # no MPRIS there: the receiver is asked itself
         if not stream and player is None and self.info.get("playing"):
             return None  # nothing is linked any more: the player has just stopped, and what it played still stands
+        self.last_bus = None if ours else (player or {}).get("bus")  # whom a later "resume" means: source()
         info = {"playing": True} | {k: v for k, v in stream.items() if k not in ("pid", "binary")}
         info |= {k: v for k, v in (player or {}).items() if k not in PRIVATE}
         if ours and (player or {}).get("status") == "paused":
