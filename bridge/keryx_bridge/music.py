@@ -319,6 +319,7 @@ class Music:
         self.chunks, self.queued = collections.deque(), 0  # audio for the board, and its bytes
         self.more = asyncio.Event()
         self.stream = None  # the board's GET that is being answered
+        self.stream_transport = None  # and its connection, to drop it when a board connects anew: on_board()
         self.dropped = 0
         self.tasks = set()
         self.info, self.info_at = {"playing": False}, 0.0  # what now_playing last told, and when
@@ -742,7 +743,16 @@ class Music:
             log(f"board ← music_start {RATE} Hz, {json.dumps(self.board_settings())}")
 
     def on_board(self):
-        """A board has connected: music that is playing goes on there."""
+        """A board has connected: music that is playing goes on there. A stream still held is the connection
+        before's (the board closes its music channel with its WebSocket), and its handler may be writing into a
+        socket that died without a word, for minutes: it is given up here, or start() would wait for it and the
+        music stay silent on the board that is back."""
+        if self.stream is not None:
+            self.stream = None  # its handler sees the stream is no longer its own, and ends
+            self.more.set()
+            if self.stream_transport is not None:
+                self.stream_transport.abort()  # also when it is held up in a write
+                self.stream_transport = None
         if self.sounding:
             self.spawn(self.start())
 
@@ -769,6 +779,7 @@ class Music:
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         me = self.stream = object()  # a newer GET takes the stream over
+        self.stream_transport = request.transport
         self.dropped, sent = 0, 0
         log(f"music: {request.remote} takes the stream, {self.queued / 2 / RATE:.2f} s were waiting for it")
         try:
@@ -784,8 +795,8 @@ class Music:
         except ConnectionError as e:
             log(f"music: the board's connection broke ({e.__class__.__name__})")
         finally:
-            if self.stream is me:
-                self.stream = None
+            if self.stream is me:  # not a newer GET's, and not one given up in on_board()
+                self.stream = self.stream_transport = None
             log(f"music: stream to {request.remote} over, {sent / 2 / RATE:.1f} s of audio"
                 + (f", {self.dropped / 2 / RATE:.1f} s dropped (the board was not taking it)" if self.dropped else ""))
         return response
