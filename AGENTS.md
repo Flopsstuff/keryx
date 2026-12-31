@@ -171,9 +171,9 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself (`keryx_bridge/mcp.py`:
   the bridge is the client and knows nothing about any one server), and works the speaker itself, at once: volume, mute,
   a false wake, the end of the
-  conversation, and the music: what is playing (`now_playing`), pause, resume, next, previous and shuffle
-  (`music_control`), playing a Spotify URI it found with an MCP server's search (`play_music`), and muting the music
-  while it goes on (`mute_music`, not the microphone's mute). Its prompt
+  conversation, and the music: what is playing and what comes next (`now_playing`), the whole queue (`get_queue`),
+  pause, resume, next, previous and shuffle (`music_control`), playing a Spotify URI it found with an MCP server's
+  search (`play_music`), and muting the music while it goes on (`mute_music`, not the microphone's mute). Its prompt
   (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
@@ -208,7 +208,9 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   Nothing in the bridge's audio pipeline knows of the music: in a conversation the XVF3800's echo cancellation is
   all that keeps it out of the microphone. What plays the bridge does tell (`Music.now_playing`: the stream linked
   to the sink from `pw-dump`, title and position from an MPRIS player through `busctl`, or from Spotify's receiver
-  through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there; looked up
+  through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there, and its
+  queue through `soloist ctl queue <n> --json`: the next three tracks and their number go into `now_playing`, the
+  whole of it is `Music.queue`, for the model's `get_queue`, `music.sh queue` and `GET /keryx/music-queue`; looked up
   every 5 s while music plays): to the live model in its prompt and through its tool, to Hermes in "Device status",
   in `GET /keryx/status`. The same sources take orders (`Music.control`: the model's tools, `music.sh pause`,
   `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|

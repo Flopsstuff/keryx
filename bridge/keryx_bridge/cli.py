@@ -17,6 +17,8 @@
   keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|mute|unmute   an order to what plays, or
                                  the music's own mute (it goes on, unheard)
   keryx-bridge music play|queue URI   play a Spotify URI on the speaker, or add a track to the queue
+  keryx-bridge music now         what plays, as far as it is known: the track, the position, paused, muted
+  keryx-bridge music queue       and every track queued after it (Spotify on the speaker)
   keryx-bridge services [--refresh]   live mode: the services the voice model is told Hermes has (its MCP
                                  servers), from the bridge's file of them; --refresh asks every server anew
   keryx-bridge wakes [N]         the latest N (10) wakes in the wake log: id, time, score, label
@@ -323,6 +325,14 @@ def main():
         sys.exit(json.dumps(answer, ensure_ascii=False))
     elif command == "end" and rest in ([], ["--now"]):
         status, answer = asyncio.run(control("POST", "end", {"now": bool(rest)}))
+        print(json.dumps(answer, ensure_ascii=False))
+        sys.exit(0 if status == 200 else 1)
+    elif command == "music" and rest == ["now"]:
+        status, answer = asyncio.run(control("GET", "status"))
+        print(json.dumps(answer.get("now_playing") if status == 200 else answer, ensure_ascii=False))
+        sys.exit(0 if status == 200 else 1)
+    elif command == "music" and rest == ["queue"]:
+        status, answer = asyncio.run(control("GET", "music-queue"))
         print(json.dumps(answer, ensure_ascii=False))
         sys.exit(0 if status == 200 else 1)
     elif command == "music" and (len(rest) == 1 or len(rest) == 2 and rest[0] in ("play", "queue")):

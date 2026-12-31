@@ -53,7 +53,7 @@ GET <path>/music-settings, the music's five settings (and "muted"), and POST <pa
 {"duck": times, "attack": ms, "release": ms, "gain": dB, "fade": ms}, which changes them at once and for good;
 POST <path>/music-control with {"action": "pause"|"resume"|"next"|"previous"|"shuffle_on"|"shuffle_off"|"mute"|
 "unmute"}, or {"action": "play"|"queue", "uri": "spotify:…"}, an order to what plays, or the music's mute on the
-board, answered with what came of it (music.py).
+board, answered with what came of it (music.py); GET <path>/music-queue, what plays and every track queued after it.
 
 Wake log (wakelog.py): at every detection of the wake word the board POSTs <path>/wake-clip with the token, the
 header X-Keryx-Score and the last 3 s the wake word heard as the body (16 kHz mono PCM16 LE, the ASR beam), beside
@@ -177,6 +177,7 @@ class Link:
         self.now_playing = None  # async () -> what music plays, as far as it is known (music.py)
         self.music_line = None  # () -> the same as one line for a prompt
         self.music_control = None  # async (action, uri) -> what came of an order to the music, or of muting it
+        self.music_queue = None  # async () -> what plays and every track queued after it
 
     async def send(self, message, conversation=None):
         if self.ws is None or self.ws.closed:
@@ -355,7 +356,7 @@ class Bridge:
         self.music = Music(self.link, self.authorized)
         if self.music.command is not None:
             self.link.now_playing, self.link.music_line = self.music.now_playing, self.music.line
-            self.link.music_control = self.music.control
+            self.link.music_control, self.link.music_queue = self.music.control, self.music.queue
         if self.wakelog is not None:
             self.link.label_wake = lambda label: asyncio.to_thread(self.wakelog.label, label, None)
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
@@ -879,6 +880,7 @@ async def serve(args):
         app.router.add_get(args.path + "/music-settings", bridge.music.http_settings)
         app.router.add_post(args.path + "/music-settings", bridge.music.http_settings)
         app.router.add_post(args.path + "/music-control", bridge.music.http_control)
+        app.router.add_get(args.path + "/music-queue", bridge.music.http_queue)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
