@@ -617,6 +617,8 @@ class Music:
                 return {"status": "there is no next track"} | named(before)
             await output(self.receiver, "ctl", "next" if action == "next" else "prev")
             now = await self.settled(self.spotify, lambda s: s.get("uri") != before.get("uri")) or {}
+            if not now.get("uri"):  # it stopped answering, or tells of no track: not a change of track
+                return {"error": "Spotify's receiver does not tell what plays now"}
             if now.get("uri") == before.get("uri"):
                 # Spotify's "previous" goes back to the start of the track when there is none before it
                 return {"status": "the same track, from its start" if action == "previous"
