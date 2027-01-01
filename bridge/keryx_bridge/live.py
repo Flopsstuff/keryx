@@ -446,7 +446,7 @@ class LiveConversation:
         if self.ending:
             await self.app.board.sound("end", self)
         await self.app.board.listen_stop(self)
-        if self.mute_after is not None and self.ending:
+        if self.mute_after is not None:  # also when the conversation broke off: whoever asked was told it goes off
             muted = await self.app.board.mute_for(True, self.mute_after or None)
             log(f"microphone muted on request: the board says {muted}", self)
         self.save()
