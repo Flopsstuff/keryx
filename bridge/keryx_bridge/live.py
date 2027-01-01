@@ -10,8 +10,9 @@ change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sente
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
 ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what
-played as the conversation began, and what comes next), the whole queue (get_queue), pausing, resuming and skipping
-it (music_control), playing a Spotify URI on the speaker (play_music) and muting the music while it goes on
+played as the conversation began, and what comes next), the whole queue (get_queue), pausing, resuming, skipping,
+repeating and seeking (music_control), finding music with every provider that is on (search_music) or in the user's
+own library (music_library), playing what was found by its id (play_music) and muting the music while it goes on
 (mute_music). All of these are capabilities of the registry (capabilities.py), which describes each once, gives
 the session its functions, carries out the model's calls and says how the conversation goes on around each (`tool`).
 The tools of the MCP servers in the settings file (mcp.py) the model calls too, through the bridge.
@@ -918,8 +919,8 @@ class LiveConversation:
             self.owed = True
 
     async def awaited(self, call_id, name, work):
-        """The answer to a SLOW capability: what music plays now, or an order to it (music.py). As with a service's
-        tool, the model speaks once it has the answer."""
+        """The answer to a SLOW capability: what music plays now, what a search found, or an order to it (music.py).
+        As with a service's tool, the model speaks once it has the answer."""
         try:
             try:
                 output = await work

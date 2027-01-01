@@ -19,7 +19,7 @@ model's speech back to the board.
 | `voiceid/` | voice ID: recording the household, speaker embedding models, calibration, the live stand; makes the bundle the bridge's `keryx_bridge/voiceid.py` loads |
 | `tools/` | Mac bench tools: `usb_board.py` (the board on USB as a board of the bridge), `fake_board.py` (a board that is not there, with a scripted user, to try a bridge), `listen.py`, the mic-array `dashboard`, `xvf` control client |
 | `cad/` | printed parts (mic hat, encoder knob): Onshape FeatureScript features (`.fs`) and their STLs |
-| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice and work what plays (pause, next, mute…) through a running bridge |
+| `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice, and find, play and work the music (search, play, pause, next, mute…) through a running bridge |
 
 ## Documentation
 
@@ -159,7 +159,8 @@ kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py`
 
 What the speaker can do is described once, in the registry of capabilities (`keryx_bridge/capabilities.py`): a
 `Capability` is a name, a description, its arguments, a handler `(bridge, caller, arguments)`, who sees it and
-whether it is there right now (music only on a bridge that plays any, the wake log's only while one is kept). The
+whether it is there right now (a music tool only where a music provider that is on can do it, or where music plays
+from the bridge's machine; the wake log's only while one is kept). The
 registry has two faces and no third: inward, `Registry.functions()` is the voice model's `tools` and
 `LiveConversation.tool()` carries out its calls; outward, `keryx_bridge/mcpserver.py` offers `Registry.tools()` as
 the bridge's own MCP server and `Registry.call()` carries out a client's. The HTTP endpoints, the `keryx-bridge`
@@ -188,7 +189,8 @@ JSON answers, no stream and no session, written by hand as the client in `mcp.py
 token, and the board's token does not open it: each client has a token of its own, named in the settings file, and
 every call is logged with the client's name. Offered outside are `set_volume`, `mute_microphone`,
 `unmute_microphone`, `say`, `end_conversation`, `speaker_status`, `console`, `list_wakes` / `label_wake` and the
-music's (`now_playing`, `get_queue`, `music_control`, `play_music`, `mute_music`, `music_settings`); not the agent's
+music's, the same as the voice model's (`search_music`, `music_library`, `play_music`, `music_control`,
+`now_playing`, `get_queue`, `mute_music`, and `music_settings`); not the agent's
 own tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) nor `new_session`, which only the voice model has. This is
 how Hermes works the speaker, so the two may run on different machines: the bridge calls Hermes' API, Hermes calls
 this server, and neither uses the other's files, commands or Python.
@@ -196,7 +198,9 @@ this server, and neither uses the other's files, commands or Python.
 The settings file (`keryx_bridge/settings.py`: `keryx.toml` beside the config file, so
 `~/.config/keryx/keryx.toml`, or `KERYX_SETTINGS`) says what is joined to the bridge: `[mcp.<name>]`, the MCP
 servers for the voice model (what `mcp.json` held, which is no longer read); `[clients.<name>]` with `token_env`,
-the clients of the bridge's own MCP server; `[agent]` and `[music]`, parsed and kept for the steps to come. It
+the clients of the bridge's own MCP server; `[music]` with `providers`, the music providers that are on, in order
+of preference (without the key, every one that can work on the machine); `[agent]`, parsed and kept for a step to
+come. It
 holds no secrets, only the names of the settings in `bridge.env` that do. It is read again whenever it changes; a
 file that cannot be read leaves what was read before in place and is reported in the log and by `keryx-bridge
 check`.
@@ -238,8 +242,9 @@ Behaviours that span several functions and are easy to break:
   (`keryx_bridge/mcp.py`: the bridge is the client and knows nothing about any one server), and works the speaker
   itself, at once: volume, mute, a false wake, the end of the
   conversation, and the music: what is playing and what comes next (`now_playing`), the whole queue (`get_queue`),
-  pause, resume, next, previous and shuffle (`music_control`), playing a Spotify URI it found with an MCP server's
-  search (`play_music`), and muting the music while it goes on (`mute_music`, not the microphone's mute). Its prompt
+  pause, resume, next, previous, shuffle, repeat and seek (`music_control`), finding music (`search_music`, and the
+  user's own in `music_library`), playing what it found by its id (`play_music`), and muting the music while it goes
+  on (`mute_music`, not the microphone's mute). Its prompt
   (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
@@ -265,8 +270,8 @@ Behaviours that span several functions and are easy to break:
   the rest stays the same between requests). What Hermes does to the speaker it does with the tools of the
   bridge's own MCP server, which its profile has under the name `keryx` and the prompt calls so; the prompt keeps
   when to use which (a goodbye before muting, ending the conversation when the user says it is over, labelling a
-  false wake). No line tells Hermes of a shell script any more, except the music's (`MUSIC_LINES`, still to be
-  rewritten);
+  false wake, and the steps to play music: `search_music`, then `play_music` with the id found). No line tells
+  Hermes of a shell script any more;
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
   in front, from the audio of the utterance that led to it (by xAI's times for it in the microphone's stream); a
   conversation's belief carries over short pauses. The
@@ -284,26 +289,46 @@ Behaviours that span several functions and are easy to break:
   in times, `_ATTACK`, `_RELEASE`, `_GAIN`, `_FADE`) that `music.sh` /
   `POST /keryx/music-settings` change while music plays (`music_set`), kept in `~/.local/state/keryx/music.json`.
   Nothing in the bridge's audio pipeline knows of the music: in a conversation the XVF3800's echo cancellation is
-  all that keeps it out of the microphone. What plays the bridge does tell (`Music.now_playing`: the stream linked
-  to the sink from `pw-dump`, title and position from an MPRIS player through `busctl`, or from Spotify's receiver
-  through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there, and its
-  queue through `soloist ctl queue <n> --json`: the next three tracks and their number go into `now_playing`, the
-  whole of it is `Music.queue`, for the model's `get_queue`, `music.sh queue` and `GET /keryx/music-queue`; looked up
-  every 5 s while music plays): to the voice model in its prompt and through its tool, to Hermes in "Device status",
-  in `GET /keryx/status`. The same sources take orders (`Music.control`: the model's tools, `music.sh pause`,
-  `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|
-  shuffle|add-to-queue`, no Web API; the bridge asks it before and after, since `ctl` says nothing), an MPRIS player
-  for pause, resume, next and previous. The music's mute is the board's, for any source: `music_set` with a gain
-  nothing is heard at, back to the `gain` setting on unmute; not kept across a restart of the bridge. Spotify
-  itself is not part of the bridge: its receiver (Soloist, a closed binary, playing into the sink) and a
-  third-party MCP server for search are set up by hand as confined systemd user units (`bridge/spotify/`,
-  bridge/README.md "Spotify"); their keys, tokens and device ids live only in untracked files
-  (`~/.config/keryx/spotify.env`, `keryx.toml`). Hermes has that MCP server in its profile with the tools that find
-  and play, so that it can play in a chat too, where no bridge is in between: there the steps (search, then play on
-  the Connect device named Keryx) are a short section of the profile's `SOUL.md`, Hermes' bundled `spotify` skill
-  is disabled and its tool search is off, without which the agent often declined to play (bridge/README.md
-  "Spotify", step 5). In the bridge's requests the "Device status" lines say the same (`MUSIC_LINES` in
-  `server.py`) and name `music.sh` for what only the speaker does (`mute`, `unmute`, `now`). The services
+  all that keeps it out of the microphone. That is the channel, and it knows nothing of who plays: what there is
+  to play, what plays and the orders to it go through music providers (`keryx_bridge/providers/`: a `Provider` with
+  a `name`, which is the prefix of its ids, and `can`, what it is able to do), and `music.py` is the one place that
+  knows them. Two today: `spotify` (its Connect receiver on the machine, Soloist, a closed binary playing into the
+  sink, for everything that plays, over its local control `soloist ctl now|queue|play [uri]|pause|next|prev|seek|
+  shuffle|repeat|add-to-queue`, which says nothing, so the bridge asks it before and after; and the bridge's own
+  read-only client of Spotify's Web API, `keryx_bridge/spotify_web.py`, for search, the user's playlists, a
+  playlist's items and the saved tracks: nothing is ever ordered through the Web API) and `mpris` (any MPRIS player
+  through `busctl`: what it plays, pause, resume, next, previous). Which are on is `[music] providers` of the
+  settings file, in order of preference, followed without a restart (`Music.follow`); without the key, every one
+  that can work on the machine. What plays the bridge tells (`Music.now_playing`: the stream linked to the sink from
+  `pw-dump`, and what the provider whose stream it is says of it, also of a track paused there and of its queue: the
+  next three tracks and their number go into `now_playing`, the whole of it is `Music.queue`; looked up every 5 s
+  while music plays): to the voice model in its prompt and through its tool, to Hermes in "Device status", in
+  `GET /keryx/status`. Orders (`Music.control`) go to whichever plays now, and playing by id to the provider whose
+  name the id starts with; one provider plays at a time. Finding (`Music.search`, `Music.library`) asks every
+  provider that can at once, each within its own timeout, and labels the results with their provider. The music's
+  mute is the board's, for any source: `music_set` with a gain nothing is heard at, back to the `gain` setting on
+  unmute; not kept across a restart of the bridge.
+  All of it is one set of music tools in the registry, the same for the voice model and for the clients of the
+  bridge's MCP server, with no provider's name in a tool, an argument or a schema: `search_music`, `music_library`,
+  `play_music`, `music_control`, `now_playing`, `get_queue`, `mute_music`. Each is offered where it can come to
+  something: search, the library and the queue by what the providers that are on can do (`Music.can`), `play_music`
+  also where music is only found (a machine without a receiver: the answer says that nothing there plays it), and
+  what needs the channel (`now_playing`, `music_control`, `mute_music`, `music_settings`) where `pw-record` is: a
+  bridge on a Mac offers search and plays nothing. The words of these descriptions and of the "Music" part of
+  `prompts/live.md` decide whether the speaker finds and plays what it was asked for. They were tuned on a real
+  speaker, as bare steps (explanations made an agent decline more often): search first, the kinds that were meant
+  and a limit of 3, play in the same turn without asking which result was meant, never an id made up, of several
+  saved tracks the first now and the others queued. Do not reword them without counting the calls over several
+  conversations (`tools/fake_board.py --say`). For people the same is `keryx-bridge music …` / `music.sh` over
+  `GET /keryx/music-search`, `GET /keryx/music-library`, `POST /keryx/music-control`, `GET /keryx/music-queue`.
+  Hermes plays through the speaker, with those tools of the bridge's MCP server (`prompts/live-agent.md` gives the
+  steps), and has no music service of its own; for a chat with it, where no bridge is in between, the same steps
+  are a short section of the profile's `SOUL.md`, Hermes' bundled `spotify` skill is disabled and its tool search is
+  off, without which the agent often declined to play (bridge/README.md "Music", "Hermes"). What is set up by hand
+  beside the bridge is the receiver, as a confined systemd user unit (`bridge/spotify/`, bridge/README.md
+  "Spotify"), and the sign-in to Spotify for the user's library (`keryx-bridge spotify login`, kept in
+  `~/.local/state/keryx/spotify.json`, 180 days); the developer app's keys are `SPOTIFY_CLIENT_ID` and
+  `SPOTIFY_CLIENT_SECRET` in `bridge.env`. The services
   the voice model is told Hermes has count only the tools the profile's `tools.include` / `exclude` leave it;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
@@ -311,7 +336,8 @@ Behaviours that span several functions and are easy to break:
   `POST /keryx/volume`, `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the
   bridge restarts), `POST /keryx/console` (a safe set of console commands, checked on the board),
   `POST /keryx/end`, `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log), `GET`/`POST
-  /keryx/music-settings`, `POST /keryx/music-control`. Beside them, with a client's token instead, `POST
+  /keryx/music-settings`, `POST /keryx/music-control`, `GET /keryx/music-queue`, `GET /keryx/music-search`,
+  `GET /keryx/music-library`. Beside them, with a client's token instead, `POST
   /keryx/mcp`: the bridge's own MCP server (above), which is what agents use; Hermes labels a false wake with its
   `label_wake` tool when told, as the prompt asks.
 

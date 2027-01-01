@@ -50,8 +50,9 @@ The bridge's own MCP server (mcpserver.py): POST <path>/mcp, MCP over Streamable
 the clients named in the settings file (keryx.toml, settings.py), each with a token of its own as `Authorization:
 Bearer …`. The board's token does not open it, and a client's token opens nothing else. Its tools are the
 capabilities offered outside: set_volume, mute_microphone, unmute_microphone, say, end_conversation, speaker_status,
-console, list_wakes and label_wake (with a wake log), and now_playing, get_queue, music_control, play_music,
-mute_music and music_settings (with music).
+console, list_wakes and label_wake (with a wake log), and the music, as the voice model has it: search_music,
+music_library, play_music, music_control and get_queue (each where a music provider that is on can do it), and
+now_playing, mute_music and music_settings (where music plays from this machine to the board).
 
 HTTP control on the same port, with the board's token as `Authorization: Bearer …`: GET <path>/status (with "music",
 whether any plays, and "now_playing", what it is as far as that is known: music.py);
@@ -64,9 +65,13 @@ POST <path>/end, optionally with {"now": true}, which ends the conversation with
 answer in progress has been played, or at once with "now" (as the stop button does);
 GET <path>/music-settings, the music's five settings (and "muted"), and POST <path>/music-settings with any of
 {"duck": times, "attack": ms, "release": ms, "gain": dB, "fade": ms}, which changes them at once and for good;
-POST <path>/music-control with {"action": "pause"|"resume"|"next"|"previous"|"shuffle_on"|"shuffle_off"|"mute"|
-"unmute"}, or {"action": "play"|"queue", "uri": "spotify:…"}, an order to what plays, or the music's mute on the
-board, answered with what came of it (music.py); GET <path>/music-queue, what plays and every track queued after it.
+POST <path>/music-control with {"action": "pause"|"resume"|"next"|"previous"|"shuffle_on"|"shuffle_off"|
+"repeat_off"|"repeat_all"|"repeat_one"|"mute"|"unmute"}, {"action": "seek", "value": seconds} or {"action":
+"play"|"queue", "id": "…"} (an id that a search or the library gave), an order to what plays, or the music's mute on
+the board, answered with what came of it (music.py); GET <path>/music-queue, what plays and every track queued after
+it; GET <path>/music-search?q=WORDS, optionally with kinds=track,album,artist,playlist and limit=N, what every music
+provider that can search found, each result with its provider and its id; GET <path>/music-library?what=playlists|
+saved|items, for items with id=<a playlist's id>, optionally with limit=N and offset=N, the user's own music.
 
 Wake log (wakelog.py): at every detection of the wake word the board POSTs <path>/wake-clip with the token, the
 header X-Keryx-Score and the last 3 s the wake word heard as the body (16 kHz mono PCM16 LE, the ASR beam), beside
@@ -89,7 +94,6 @@ import os
 import pathlib
 import secrets
 import socket
-import sys
 import time
 import wave
 
@@ -108,7 +112,6 @@ from .wakelog import LABELS, WakeLog
 
 KEEP_S = 120  # seconds of the board's microphone kept: a conversation's stream to xAI, voice ID, the wake check
 REPO = PACKAGE.parents[1]
-INSTALLED = pathlib.Path(sys.argv[0]).name == "keryx-bridge"  # run as the command, not from source
 # where the bridge lives, so that Hermes can look into it or change it when asked. Hermes may run on another
 # machine, where these paths are not its own: the lines say whose they are. What Hermes does to the speaker it does
 # with the tools of the bridge's MCP server (mcpserver.py), not with anything on this machine
@@ -122,14 +125,6 @@ BRIDGE_LINES = [
     f"-u keryx-bridge; after changing the code there: cd {REPO} && bridge/install.sh (restarts the service, which "
     "ends the current conversation)",
 ] if os.environ.get("INVOCATION_ID") else [])
-# and the music, where the bridge has any (music.py): the same orders the voice model gives with its own tools
-MUSIC_LINES = [
-    "music control: this speaker is the Spotify Connect device named Keryx. Play, pause, skip and queue with your "
-    "Spotify tools (search, then play), always on that device, so that the music comes out of this speaker. "
-    f"What belongs to the speaker itself is {REPO}/music.sh: `mute` / `unmute` silence the music without stopping "
-    "it (the microphone is another thing), `now` prints what plays from any source and what comes next, and without "
-    "arguments it prints how the music is mixed with your voice. Each answers with what came of it",
-] if INSTALLED else []
 
 
 class BoardMic:
@@ -216,7 +211,7 @@ class Link:
                          if self.muted and self.muted_until else "")
                 lines.append(f"microphone: {'muted' + until if self.muted else 'on'}")
         # after the lines that never change, so that those stay the same from one request to the next
-        return (lines + BRIDGE_LINES + (MUSIC_LINES if self.music_line is not None else [])
+        return (lines + BRIDGE_LINES
                 + ([f"music playing from this speaker now: {self.music_line()}"]
                    if self.ws is not None and self.music and self.music_line is not None else []))
 
@@ -361,7 +356,8 @@ class Bridge:
         self.link.mute_for = self.mute
         self.music = Music(self.link, self.authorized)
         if self.music.command is not None:
-            self.link.music_line = self.music.line  # by which the music's capabilities are offered, too
+            # music plays from this machine: by this the capabilities that need the channel to the board are offered
+            self.link.music_line = self.music.line
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
         self.wake_checks = set()  # running checks, so that the tasks are not collected
         self.wake_at = None  # (when, microphone frame) of the latest wake message: where its clip ends
@@ -918,6 +914,8 @@ async def serve(args):
         app.router.add_post(args.path + "/music-settings", bridge.music.http_settings)
         app.router.add_post(args.path + "/music-control", bridge.music.http_control)
         app.router.add_get(args.path + "/music-queue", bridge.music.http_queue)
+        app.router.add_get(args.path + "/music-search", bridge.music.http_search)
+        app.router.add_get(args.path + "/music-library", bridge.music.http_library)
         outside = McpServer(bridge)  # the same abilities as tools, for the clients of the settings file
         app.router.add_post(args.path + "/mcp", outside.handle)  # any other method gets 405: there is no stream
         runner = web.AppRunner(app, access_log=None)

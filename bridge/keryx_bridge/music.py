@@ -22,8 +22,17 @@ directory, where it wins over the environment.
 That is the channel, and it knows nothing of who plays. What plays, what there is to play and the orders to it go
 through music providers (the package `providers`, whose own words say what a provider is): a streaming service's
 receiver on this machine, a player on the session bus, later a player with a local library. This module is the
-one place that knows them. Which are on is KERYX_MUSIC_PROVIDERS, their names in order of preference, separated by
-commas (`none` for none); left out, every provider that can work on this machine is on.
+one place that knows them. Which are on is `providers` in the [music] table of the settings file (keryx.toml,
+settings.py), their names in order of preference (an empty list for none); without that key every provider that can
+work on this machine is on. The file is followed: providers named there later are on from then, without a restart.
+
+All of it is offered as one set of music tools, the same for the voice model and for the clients of the bridge's own
+MCP server (capabilities.py: search_music, music_library, play_music, music_control, now_playing, get_queue,
+mute_music), each only where it can come to something: the ones that find and play by what the providers that are
+on can do, the ones that need the channel (the mute, the mix) where there is one. A machine without PipeWire has no
+channel and plays nothing, and its providers still find music. People have the same through `<path>/music-search`,
+`<path>/music-library`, `<path>/music-control` and `<path>/music-queue`, which `keryx-bridge music` and `music.sh`
+call.
 
 What plays is told to whoever asks (now_playing: the voice model's tool and prompt, Hermes' device status,
 `<path>/status`), as far as this machine knows it: the program whose stream is linked to the sink and the tags it
@@ -31,16 +40,17 @@ gave PipeWire, and, when that stream is a provider's own, what the provider says
 position, and with some what comes next. While nothing sounds, a provider that knows of a track it holds paused for
 this speaker is asked too.
 
-The providers take the orders (Music.control: the voice model's tools, `<path>/music-control`, `music.sh pause`).
+The providers take the orders (Music.control: the music tools, `<path>/music-control`, `music.sh pause`).
 Pause, resume, the next and the previous track, shuffle, repeat and seek go to whichever plays now: the provider
 whose stream sounds; and when nothing sounds, to the one that can be resumed (source() says which). What plays from
 a program that no provider knows cannot be worked from here. Playing or queueing something by its id goes to the
 provider whose name the id starts with (`<name>:…`), and one provider plays at a time: when one starts, what another
 was playing is paused. An order a provider cannot carry out is answered in words.
 
-What there is to play is asked of every provider that can tell, at once (search, library): each has a time of its
-own to answer in, so a slow or failing one costs its own results only, and is named in the answer; what is found is
-labelled with its provider and grouped in the providers' order.
+What there is to play is asked of every provider that can tell, at once (Music.search, Music.library: the music
+tools, `<path>/music-search`, `<path>/music-library`): each has a time of its own to answer in, so a slow or failing
+one costs its own results only, and is named in the answer; what is found is labelled with its provider and grouped
+in the providers' order. Each result has an id, which is what playing it takes.
 
 Muting the music is another matter and needs no provider: the board is told a level at which nothing is heard
 (`music_set`), so whatever plays goes on unheard and its own volume stays as it was. It lasts until it is unmuted,
@@ -61,6 +71,7 @@ import numpy as np
 from aiohttp import web
 
 from .providers import KINDS, KNOWN, LIBRARY, NEEDS, ORDERS, PAUSED, PLAY, PRIVATE, QUEUE, SEARCH, clock, output
+from .settings import settings as joined
 from .voice import duration, env, log, state_file
 
 RATE = 48000
@@ -76,7 +87,7 @@ QUIET_S = 3  # silent for longer, nothing "is playing", though the board's chann
 PAUSED_EVERY_S = 10  # and what they say of music that is paused
 NAMELESS = ("", "-", "playback", "audiostream", "audio stream", "audio-src", "output")  # media.name that says nothing
 MUTED_DB = -120.0  # the level the board gets while the music is muted: not heard
-# what Music.control takes: for the model's tools, <path>/music-control and `keryx-bridge music`
+# what Music.control takes: for the music tools, <path>/music-control and `keryx-bridge music`
 ACTIONS = ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off", "play", "queue", "mute", "unmute",
            "repeat_off", "repeat_all", "repeat_one", "seek")
 WITH_URI = ("play", "queue")  # these come with the id of what to play; "seek" with a value, the position in seconds
@@ -204,21 +215,28 @@ def told(info):
         + (f", from {source}" if source else "") + then + muted
 
 
-def chosen():
-    """The providers that are on, in order of preference: the ones KERYX_MUSIC_PROVIDERS names, or without it every
-    provider there is that can work on this machine."""
-    listed = env("KERYX_MUSIC_PROVIDERS", "auto").strip().lower()
-    if listed == "auto":
-        return [cls() for cls in KNOWN.values() if cls.here() is None]
+def chosen(listed, have=(), say=None):
+    """The providers that are on, in order of preference: the ones `listed` names, which is `providers` of the
+    settings file's [music] table, or with None (the key is not there) every provider there is that can work on this
+    machine. `have`: the providers that were on before, which stay the objects they are. `say`: who is told what is
+    to be known of the list, the log without it."""
+    setting, have = "[music] providers of the settings file", {provider.name: provider for provider in have}
+    say = say or (lambda remark: log(f"music: {remark}"))
+    if isinstance(listed, str):
+        listed = listed.split(",")  # one name, or several as the setting before this one had them
+    if listed is not None and not isinstance(listed, list):
+        say(f"{setting} is a list of names, not {listed!r}: taken as not said")
+        listed = None
+    if listed is None:
+        return [have.get(name) or cls() for name, cls in KNOWN.items() if cls.here() is None]
     providers = []
-    for name in dict.fromkeys(name.strip() for name in listed.split(",")):
+    for name in dict.fromkeys(str(name).strip().lower() for name in listed):
         if name in KNOWN:
-            if why := KNOWN[name].here():
-                log(f"music: the provider {name} is on as KERYX_MUSIC_PROVIDERS says, though {why}")
-            providers.append(KNOWN[name]())
+            if (why := KNOWN[name].here()) and name not in have:
+                say(f"the provider {name} is on as {setting} says, though {why}")
+            providers.append(have.get(name) or KNOWN[name]())
         elif name and name not in OFF + ("none",):
-            log(f"music: KERYX_MUSIC_PROVIDERS names {name!r}, which is no provider here ({', '.join(KNOWN)}): "
-                "left out")
+            say(f"{setting} names {name!r}, which is no provider here ({', '.join(KNOWN)}): left out")
     return providers
 
 
@@ -239,11 +257,38 @@ class Music:
         self.tasks = set()
         self.info, self.info_at = {"playing": False}, 0.0  # what now_playing last told, and when
         self.looking = None  # the look under way, shared by those who ask meanwhile
-        self.providers = chosen()  # who can tell and work what plays, in order of preference
         self.last = None  # (the provider whose stream sounded here last, what it said of it); None for anything else
         self.holder = None  # the provider whose music plays or is paused, when it tells of it: it may have a queue
         self.http = None  # the session the providers search with, made when first needed: close()
         self.muted = False  # the music is muted on the board (MUTED_DB): until unmuted, or the bridge restarts
+        self.on, self.said = [], None  # the providers that are on, and what the settings file said when they were made
+        self.follow()
+
+    @property
+    def providers(self):
+        """Who can find music, and tell and work what plays, in order of preference: as the settings file says now."""
+        return self.follow()
+
+    def follow(self):
+        """The providers that are on, made anew when the settings file names others than it did (it is read again
+        whenever it changes, and looking costs one stat()). A provider that stays on stays the object it is."""
+        joined.load()
+        said = [joined.music.get("providers")]  # in a list, so that "not said" is not "never looked"
+        if said != self.said:
+            changed, self.said = self.said is not None, said
+            self.on = chosen(said[0], self.on)
+            if self.last is not None and self.last[0] not in self.on:
+                self.last = None
+            if self.holder not in self.on:
+                self.holder = None
+            if changed:
+                log(f"music: the settings file names other providers: now {self.named()}")
+        return self.on
+
+    def named(self):
+        """The providers that are on, for a log line: their names, and what each is good for here."""
+        return ", ".join(f"{p.name} ({'finds music; ' if SEARCH in p.can else ''}"
+                         f"{'cannot play here: ' + why if (why := p.here()) else 'plays'})" for p in self.on) or "none"
 
     def load(self):
         """The settings: the environment's, or else the defaults, under what was changed and saved."""
@@ -323,9 +368,9 @@ class Music:
         return web.json_response(self.values | {"muted": self.muted})
 
     async def http_control(self, request):
-        """POST <path>/music-control with {"action": …} (one of ACTIONS), for "play" and "queue" with "uri", the
-        id of what to play, and for "seek" with "value", the position in seconds: what came of it, as control()
-        tells."""
+        """POST <path>/music-control with {"action": …} (one of ACTIONS), for "play" and "queue" with "id", the
+        id of what to play ("uri" is taken too, as it was called before), and for "seek" with "value", the position
+        in seconds: what came of it, as control() tells."""
         if not self.authorized(request):
             return web.json_response({"error": "bad token"}, status=401)
         try:
@@ -334,9 +379,43 @@ class Music:
             body = None
         action = body.get("action") if isinstance(body, dict) else None
         if action not in ACTIONS:
-            return web.json_response({"error": f"send an action: {', '.join(ACTIONS)}; play and queue with a uri, "
+            return web.json_response({"error": f"send an action: {', '.join(ACTIONS)}; play and queue with an id, "
                                       "seek with a value (the position in seconds)"}, status=400)
-        answer = await self.control(action, body.get("uri"), body.get("value"))
+        answer = await self.control(action, body.get("id") or body.get("uri"), body.get("value"))
+        return web.json_response(answer, status=409 if "error" in answer else 200)
+
+    async def http_search(self, request):
+        """GET <path>/music-search?q=WORDS with the token, optionally with kinds=track,album (of providers.KINDS;
+        tracks without it) and limit=N of each kind (3): what every provider that can search found, as search()
+        tells."""
+        if not self.authorized(request):
+            return web.json_response({"error": "bad token"}, status=401)
+        asked = request.query
+        try:
+            limit = int(asked.get("limit", "3"))
+        except ValueError:
+            limit = None
+        if not asked.get("q", "").strip() or limit is None:
+            return web.json_response({"error": "send q, the words to search for, and optionally kinds "
+                                      f"({', '.join(KINDS)}, with commas) and limit, a number"}, status=400)
+        answer = await self.search(asked["q"], asked.get("kinds") or ("track",), limit)
+        return web.json_response(answer, status=409 if "error" in answer else 200)
+
+    async def http_library(self, request):
+        """GET <path>/music-library?what=playlists|saved|items with the token, for "items" with id=<the playlist's
+        id>, optionally with limit=N and offset=N: the user's own music, as library() tells."""
+        if not self.authorized(request):
+            return web.json_response({"error": "bad token"}, status=401)
+        asked = request.query
+        try:
+            limit = int(asked["limit"]) if "limit" in asked else None
+            offset = int(asked.get("offset", "0"))
+        except ValueError:
+            return web.json_response({"error": "limit and offset are numbers"}, status=400)
+        if asked.get("what") not in LIBRARY_PARTS:
+            return web.json_response({"error": f"send what: {', '.join(LIBRARY_PARTS)}; items with id, the id of a "
+                                      "playlist"}, status=400)
+        answer = await self.library(asked["what"], asked.get("id"), limit, offset)
         return web.json_response(answer, status=409 if "error" in answer else 200)
 
     def spawn(self, coroutine):
@@ -345,13 +424,17 @@ class Music:
         task.add_done_callback(self.tasks.discard)
 
     async def run(self):
+        log(f"music: the providers that are on: {self.named()} ("
+            + ("as [music] providers of the settings file says)" if self.said[0] is not None else
+               "every one that can work here: the settings file has no [music] providers)"))
         if self.command is None:
-            log(f"music: off ({self.off})")
-            return
+            log(f"music: nothing plays from this machine ({self.off}): there is no channel to the board")
+            try:
+                return await asyncio.Event().wait()  # until the bridge ends: the providers find music all the same
+            finally:
+                await self.close()
         log(f"music: what plays into the PipeWire sink {self.sink!r} here goes to the board, {self.described()}; the "
             f"channel closes after {self.idle:g} s of silence")
-        log("music: what plays is told and worked by " + (", ".join(p.name for p in self.providers) or "nobody")
-            + " (KERYX_MUSIC_PROVIDERS)")
         watch = asyncio.create_task(self.watch())
         try:
             while True:
@@ -491,7 +574,7 @@ class Music:
             return None, None, "id must be the id of a playlist, as search or the playlists gave it"
         ids = [p.ids for p in self.providers if ability in p.can and p.ids] \
             or [cls.ids for cls in KNOWN.values() if ability in cls.can and cls.ids]
-        return None, None, "uri must be " + "; or ".join(ids) if ids else "nothing here plays music by its id"
+        return None, None, "id must be " + "; or ".join(ids) if ids else "nothing here plays music by its id"
 
     async def sounding_other(self, provider):
         """Before `provider` is told to play: (the other provider whose music sounds now, what it said of it), the

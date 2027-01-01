@@ -8,8 +8,8 @@ HTTP endpoints and the shell scripts over them stay, for people, and call the sa
 (server.py: `Link.set_volume`, `Bridge.mute`, `Bridge.answer_say`, `Music.control` and the rest).
 
 Three things about a capability are not the same for the two faces, and are said here:
-- who sees it (`voice`, `outside`), and whether it is there at all right now (`available`: there is music on this
-  machine, a wake log is kept);
+- who sees it (`voice`, `outside`), and whether it is there at all right now (`available`: a wake log is kept, a
+  music provider that is on can do it, there is a channel for music to the board);
 - its wording: the voice model's descriptions were tuned by ear on a real speaker and are not to be reworded, so
   where one does not fit a client outside ("once your goodbye has been said"), the capability has a second
   description, and if need be other arguments, for outside;
@@ -41,6 +41,7 @@ The tools of the MCP servers the bridge is a client of (mcp.py) are not here: th
 import inspect
 import re
 
+from .providers import KINDS, LIBRARY, NEEDS, ORDERS, PLAY, QUEUE, SEARCH
 from .voice import log
 
 VOICE, OUTSIDE = "voice", "outside"  # the two faces
@@ -174,7 +175,19 @@ def minutes(arguments):
 
 
 def has_music(bridge):
-    return bridge.link.music_line is not None  # the bridge plays music (music.py): set by the Bridge when it does
+    """Music plays from the bridge's machine to the board (music.py: there is a channel for it): set by the Bridge
+    when it does. What needs the channel is offered by this: what plays now, the mute, the mix."""
+    return bridge.link.music_line is not None
+
+
+def music_can(*abilities):
+    """(bridge) -> whether a music provider that is on can do any of these (providers.ABILITIES)."""
+    return lambda bridge: any(bridge.music.can(ability) for ability in abilities)
+
+
+def works_music(bridge):
+    """Orders to what plays have somewhere to go: music can sound here, and a provider is on to take them."""
+    return has_music(bridge) and bool(bridge.music.providers)
 
 
 def has_wake_log(bridge):
@@ -317,7 +330,31 @@ async def label_wake(bridge, caller, arguments):
                                            str(arguments.get("id") or "").strip() or None))[1]
 
 
-# ------------------------------------------------------------ the music (music.py), as it is before its providers
+# ------------------------------------------------------------ the music (music.py): one surface for both faces
+#
+# Seven tools, the same for the voice model and for a client outside, with no provider's name in them: what is found
+# is labelled with its provider, and an id says by itself whose it is. Each is offered where it can come to
+# something: by what the providers that are on can do, or by the channel to the board.
+
+def number(value, default=None):
+    """A whole number from what a model or a client gave (3, "3", 3.0), else `default`."""
+    try:
+        return int(float(str(value).strip().replace(",", ".")))
+    except (ValueError, OverflowError):
+        return default
+
+
+def position(value):
+    """Seconds into a track from 90, "90", "1:30" or "1:02:03"; None for anything else."""
+    parts = str(value if value is not None else "").strip().replace(",", ".").split(":")
+    try:
+        seconds = 0.0
+        for part in parts:
+            seconds = seconds * 60 + float(part)
+    except ValueError:
+        return None
+    return seconds if len(parts) <= 3 and seconds >= 0 and seconds == seconds else None
+
 
 def now_playing(bridge, caller, arguments):
     return bridge.music.now_playing()
@@ -327,16 +364,45 @@ def get_queue(bridge, caller, arguments):
     return bridge.music.queue()
 
 
-def music_control(bridge, caller, arguments):
-    action = said(arguments, "action").replace(" ", "_")
-    if action not in ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off"):
-        return {"error": "action is one of pause, resume, next, previous, shuffle_on, shuffle_off"}
-    return bridge.music.control(action)
+def search_music(bridge, caller, arguments):
+    query = " ".join(str(arguments.get("query") or "").split())
+    if not query:
+        return {"error": "query is what to look for: a title, an artist, or both"}
+    given = arguments.get("kinds") or KINDS  # not said: every kind, and whoever asked picks
+    names = given.replace(",", " ").split() if isinstance(given, str) else [str(kind) for kind in given]
+    kinds = [{"song": "track"}.get(kind, kind) for kind in (name.strip().lower().rstrip("s") for name in names)]
+    if not kinds or set(kinds) - set(KINDS):
+        return {"error": f"kinds are any of {', '.join(KINDS)}"}
+    return bridge.music.search(query, kinds, max(1, min(10, number(arguments.get("limit"), 3))))
+
+
+def music_library(bridge, caller, arguments):
+    what, of = said(arguments, "what"), str(arguments.get("id") or "").strip()
+    if what not in ("playlists", "saved", "items"):
+        return {"error": "what is one of playlists, saved, items"}
+    if what == "items" and not of:
+        return {"error": "items needs id: the id of the playlist, as playlists gave it"}
+    return bridge.music.library(what, of or None, number(arguments.get("limit")), number(arguments.get("offset"), 0))
 
 
 def play_music(bridge, caller, arguments):
-    return bridge.music.control("queue" if said(arguments, "when") == "queue" else "play",
-                                str(arguments.get("uri") or "").strip())
+    wanted = str(arguments.get("id") or arguments.get("uri") or "").strip()  # "uri": as the argument was called before
+    if not wanted:
+        return {"error": "id is what to play, exactly as search_music or music_library gave it"}
+    return bridge.music.control("queue" if said(arguments, "when") == "queue" else "play", wanted)
+
+
+def music_control(bridge, caller, arguments):
+    action = said(arguments, "action").replace(" ", "_")
+    orders = [known for known in bridge.music.actions() if known in ORDERS or known in NEEDS]
+    if action not in orders:
+        return {"error": f"action is one of {', '.join(orders)}"}
+    if action != "seek":
+        return bridge.music.control(action)
+    to = position(arguments.get("position"))
+    if to is None:
+        return {"error": "seek needs position: where in the track to go, in seconds from its start, or as 1:30"}
+    return bridge.music.control("seek", value=to)
 
 
 def mute_music(bridge, caller, arguments):
@@ -453,36 +519,65 @@ CAPABILITIES = [
                arguments={"label": Argument("false, true or none.", enum=["false", "true", "none"]),
                           "id": Argument("The wake's id, as list_wakes gives it; the latest wake without it.",
                                          required=False)}),
-    # the music the speaker plays, offered when the bridge plays any
+    # the music: found and played by what the providers that are on can do, the rest by the channel to the board.
+    # The wording was tuned by ear on a real speaker, as steps and without reasons: it is what makes a model search
+    # first, ask for the kinds that were meant and few of them, play in the same turn and never make an id up
     Capability("now_playing",
                "What music the speaker is playing right now, as far as it is known: whether anything plays "
                "and for how long, the title, artist and album, how far into the track it is, the playlist "
                "and the program it comes from; or that a track is paused there (\"paused\": true), with "
-               "nothing sounding. With Spotify also what comes next: \"next\", the next few tracks, and "
-               "\"queued\", how many there are after the current one. The answer has only what is known.",
+               "nothing sounding. Where the player tells it, also what comes next: \"next\", the next few tracks, "
+               "and \"queued\", how many there are after the current one. The answer has only what is known.",
                now_playing, voice=True, outside=True, pattern=SLOW, available=has_music),
     Capability("get_queue",
                "The whole queue of the music on this speaker, in the order it will play: what plays now, then every "
-               "track after it with its title, artist and Spotify URI, up to 30 (it says when there are more). Tracks "
-               "the user added to the queue come first (\"from\": \"queue\"), then the rest of the album or "
-               "playlist that plays (\"from\": \"context\"), then what Spotify adds by itself once that is over "
-               "(\"from\": \"autoplay\"). Only Spotify on this speaker has a queue.",
-               get_queue, voice=True, outside=True, pattern=SLOW, available=has_music),
-    Capability("music_control",
-               "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
-               "track or go back to the previous one, turn shuffle on or off. The answer says what came of it and "
-               "which track it is now.",
-               music_control, voice=True, outside=True, pattern=SLOW, available=has_music,
-               arguments={"action": "One of: pause, resume, next, previous, shuffle_on, shuffle_off."}),
+               "track after it with its title, artist and id (\"uri\"), up to 30 (it says when there are more). "
+               "Tracks the user added to the queue come first (\"from\": \"queue\"), then the rest of the album or "
+               "playlist that plays (\"from\": \"context\"), then what the player adds by itself once that is over "
+               "(\"from\": \"autoplay\"). Not every player has a queue: the answer says when there is none.",
+               get_queue, voice=True, outside=True, pattern=SLOW, available=music_can(QUEUE)),
+    Capability("search_music",
+               "Find music to play on this speaker, by name: a track, an album, an artist or a playlist. Ask for the "
+               "kinds that were meant, and a limit of 3. The answer lists what was found, each with its id and the "
+               "provider it is from. To play one, call play_music with its id in the same turn, without asking which "
+               "of the results was meant unless they are really different things.",
+               search_music, voice=True, outside=True, pattern=SLOW, available=music_can(SEARCH),
+               arguments={"query": "What to look for: the title, the artist, or both (\"Get Lucky Daft Punk\").",
+                          "kinds": "The kinds that were meant: track, album, artist or playlist; several with "
+                                   "commas (track,album).",
+                          "limit": Argument("How many of each kind, 1 to 10: 3, unless the user wants more to choose "
+                                            "from.", "integer")}),
+    Capability("music_library",
+               "The user's own music: their playlists (what: playlists), their saved tracks (what: saved), or the "
+               "tracks of one of their playlists (what: items, with its id). Only when the user asks for their own "
+               "(\"мой плейлист …\", \"мои любимые\"); anything asked for by name is search_music. Everything in "
+               "the answer has its id. To play, call play_music in the same turn: a playlist by the playlist's id; of "
+               "several saved tracks the first with when now, the others with when queue.",
+               music_library, voice=True, outside=True, pattern=SLOW, available=music_can(LIBRARY),
+               arguments={"what": "One of: playlists, saved, items.",
+                          "id": Argument("Only with items: the playlist's id, as playlists gave it.", required=False),
+                          "limit": Argument("How many, up to 50; 20 without it.", "integer", required=False),
+                          "offset": Argument("How many to skip: to go on from where the last answer stopped.",
+                                             "integer", required=False)}),
     Capability("play_music",
-               "Play something from Spotify on this speaker, or add it to the queue: a track, an album, an artist or "
-               "a playlist, by its Spotify URI. You get the URI from Spotify's search or the user's playlists first; "
-               "never make one up.",
-               play_music, voice=True, outside=True, pattern=SLOW, available=has_music,
-               arguments={"uri": "The Spotify URI: spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or "
-                                 "spotify:playlist:<ID>.",
+               "Play something on this speaker, or add it to the queue: a track, an album, an artist or a playlist, "
+               "by its id. You get the id from search_music or music_library first; never make one up.",
+               # also where music is only found (no receiver on this machine): the answer then says why it cannot
+               # play, which a model with an id and no tool for it could not
+               play_music, voice=True, outside=True, pattern=SLOW, available=music_can(PLAY, SEARCH, LIBRARY),
+               arguments={"id": "The id, exactly as search_music or music_library gave it.",
                           "when": "now to play it at once, in place of what plays; queue to add a track after what "
                                   "plays."}),
+    Capability("music_control",
+               "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
+               "track or go back to the previous one, turn shuffle on or off, repeat the track or the whole album or "
+               "playlist, move to a position in the track. The answer says what came of it and which track it is now.",
+               music_control, voice=True, outside=True, pattern=SLOW, available=works_music,
+               arguments={"action": "One of: pause, resume, next, previous, shuffle_on, shuffle_off, repeat_one (this "
+                                    "track again and again), repeat_all (the album or playlist), repeat_off, seek.",
+                          "position": Argument("Only with seek: where in the track to go, in seconds from its start "
+                                               "(90), or as 1:30. now_playing tells where it is now.",
+                                               required=False)}),
     Capability("mute_music",
                "Silence the music without stopping it: it goes on playing, unheard, until it is unmuted, and your own "
                "voice is not affected. For \"выключи звук музыки\", \"приглуши совсем\"; not for pausing "

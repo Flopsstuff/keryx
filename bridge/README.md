@@ -107,11 +107,11 @@ or a firewall shows up right there.
 | Command | |
 |---|---|
 | `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. At boot it waits for Hermes to answer (the service starts before Wi-Fi and Hermes are up); a wrong key or URL still stops it |
-| `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech; then [the settings file](#the-settings-file): the MCP servers it names, each asked for its tools, and the clients of the bridge's own MCP server, by name |
+| `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech; then [the settings file](#the-settings-file): the MCP servers it names, each asked for its tools, and the clients of the bridge's own MCP server, by name; then the [music](#music): the providers that are on, what each can do on this machine, and whether Spotify takes the app's keys |
 | `keryx-bridge xai login\|status\|logout\|secret` | the bridge's own sign-in to the xAI subscription (see [Signing in to xAI](#signing-in-to-xai)) |
 | `keryx-bridge phrases [--refresh]` | record and list what the speaker says when a conversation cannot start (see [When a conversation cannot start](#when-a-conversation-cannot-start)) |
 | `keryx-bridge services [--refresh]` | the services the voice model is told Hermes has, collected into a file once |
-| `keryx-bridge spotify login\|status\|logout\|search\|playlists\|saved\|items` | the bridge's own read-only client of Spotify's Web API (`keryx_bridge/spotify_web.py`; `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`): the sign-in for the user's library, and what search and the library answer. Nothing in a conversation uses it yet: that still goes through the MCP server below |
+| `keryx-bridge spotify login\|status\|logout\|search\|playlists\|saved\|items` | the bridge's own read-only client of Spotify's Web API (`keryx_bridge/spotify_web.py`; `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`), which the music provider `spotify` finds music with: the sign-in for the user's library, and what search and the library answer without a bridge running (see [Spotify](#spotify)) |
 | `keryx-bridge pair` | configure the board on USB, see above |
 | `keryx-bridge status` | what the running bridge knows: board connected, firmware, volume |
 | `keryx-bridge volume 60` / `+10` / `-10` | the board's volume, 0–100 (100 is 0 dB, 0.5 dB a step) |
@@ -121,7 +121,9 @@ or a firewall shows up right there.
 | `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts |
 | `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button) |
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
-| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|mute\|unmute`, `music play\|queue URI`, `./music.sh [...]` | work what plays (Spotify's receiver or an MPRIS player), play or queue a Spotify URI, or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it. Hermes is told of `mute`, `unmute` and `now`; it plays with its Spotify tools |
+| `keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N]`, `music library playlists\|saved\|items ID`, `./music.sh [...]` | what there is to play (see Music): what the music providers that are on find, a line a result with its id first, and the user's own playlists, saved tracks and the tracks of one playlist; `--json` prints the answer as the bridge gives it |
+| `keryx-bridge music play\|queue ID`, `./music.sh [...]` | play what an id names on the speaker, whichever provider's it is, or add a track after what plays |
+| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|repeat_off\|repeat_all\|repeat_one\|mute\|unmute`, `music seek SECONDS`, `./music.sh [...]` | work what plays (the provider whose music it is), or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
 | `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id |
 
@@ -214,6 +216,8 @@ hint = "The lights at home: on and off, brightness, colour, scenes"
 | `timeout` | seconds an answer may take (10), also while a conversation starts, which does not wait for it: more for a server that is slow to wake up |
 
 - Whoever talks to the speaker can use these tools, and there is no confirmation: allow only what may go wrong.
+- Music is not one of these servers: finding and playing it are the speaker's own tools, over its
+  [music](#music) providers, and Hermes has the same ones.
 - xAI sees the tools, the calls and the answers (names of rooms, say), but not the addresses and tokens.
 - The servers are asked anew for every conversation, alongside the client secret for it. One that does not answer
   is left out of it, and what it is for goes to Hermes.
@@ -241,7 +245,8 @@ Streamable HTTP, answered with plain JSON (`keryx_bridge/mcpserver.py`; no event
 | `speaker_status` | the board connected or not, its firmware, the volume, the microphone, whether a conversation is on, what music plays |
 | `console` | a line of the board's console and what it printed; the board allows only its safe set |
 | `list_wakes`, `label_wake` | the wake log: the latest wakes, and labelling one `false`, `true` or `none` (only while a [wake log](#wake-log) is kept) |
-| `now_playing`, `get_queue`, `music_control`, `play_music`, `mute_music`, `music_settings` | the [music](#music), as the voice model has it, and the five settings of its mix (only on a bridge that plays music) |
+| `search_music`, `music_library`, `play_music` | the [music](#music), as the voice model has it: what every provider that is on finds (`query`, `kinds`, `limit`), the user's own playlists and saved tracks (`what`), and playing what was found by its `id`, now or queued (`when`). Each only where a provider that is on can do it |
+| `music_control`, `now_playing`, `get_queue`, `mute_music`, `music_settings` | working what plays (pause, resume, next, previous, shuffle, repeat, seek), what plays now and what comes next, the music's mute, and the five settings of its mix (on a bridge that plays music) |
 
 They are the same capabilities the voice model has as its functions, each described once
 (`keryx_bridge/capabilities.py`) and carried out by the same code as the `keryx-bridge` commands. A tool acts at
@@ -289,9 +294,10 @@ KERYX_MCP_TOKEN=put-the-clients-token-here          # in ~/.hermes/profiles/<pro
 With the bridge and Hermes on one machine the address is `http://127.0.0.1:8765/keryx/mcp`. Hermes then has the
 speaker in every channel that reaches that profile, not only in answers to the speaker. The bridge's prompt for
 Hermes (`prompts/live-agent.md`) says when to use which: a goodbye before muting, ending the conversation when the
-user says it is over, labelling a false wake, speaking on its own at a low volume at night. The "Device status"
-lines the bridge adds to every request tell only the speaker's state; the shell scripts at the repository's root
-stay for people, and Hermes is no longer told of them.
+user says it is over, labelling a false wake, speaking on its own at a low volume at night, and how to play music:
+`search_music`, then `play_music` with the id found. Hermes needs no music service of its own for the speaker: see
+[Music](#music), "Hermes". The "Device status" lines the bridge adds to every request tell only the speaker's state;
+the shell scripts at the repository's root stay for people, and Hermes is no longer told of them.
 
 ## The settings file
 
@@ -306,10 +312,11 @@ another place.
 | `[mcp.<name>]` | an MCP server whose tools the voice model calls itself: [MCP servers for the voice model](#mcp-servers-for-the-voice-model) |
 | `[clients.<name>]` | who may use the bridge's own MCP server, with `token_env`: [The speaker as an MCP server](#the-speaker-as-an-mcp-server) |
 | `[agent]` | `kind = "hermes"`: which agent the voice model hands its work to. Read and kept, not acted on yet |
-| `[music]` | `providers = ["spotify", "mpris"]`: where the music comes from. Read and kept, not acted on yet |
+| `[music]` | `providers = ["spotify", "mpris"]`: the [music](#music) providers that are on, in order of preference; without the key, every provider that can work on this machine |
 
 The bridge reads the file again whenever it changes, without a restart: a new MCP server is there from the next
-conversation, a new client from its next request (its token, in `bridge.env`, needs the restart). A file that cannot
+conversation, a new client from its next request (its token, in `bridge.env`, needs the restart), other music
+providers from the next thing asked of the music. A file that cannot
 be read stops nothing: the log says what is wrong with it (`settings: … cannot be read, what it said before it
 changed stays: …`), and the bridge goes on with what it had. One wrong table is left out and named in the log, the
 rest is used. `keryx-bridge check` reports the file, every MCP server and every client.
@@ -566,12 +573,52 @@ fades in when it starts and out when it ends, also when the player is simply sto
   `./music.sh` alone prints them. What was changed this way is kept in `~/.local/state/keryx/music.json` and from
   then on wins over `bridge.env`; delete the file to go back to the settings there.
 - `KERYX_MUSIC_SINK` names the sink (`keryx`); `KERYX_MUSIC=off` turns all of this off. It is off by itself where
-  there is no `pw-record` (a Mac).
+  there is no `pw-record` (a Mac): such a bridge has no channel to the board and plays nothing, and its providers
+  (below) still find music.
 - The board must run a firmware that plays music (its `hello` says so; the log tells when it does not).
 
 The log shows the channel every 10 s: `board → music playing, 1180 ms queued (at least 940), -35 ppm, ran dry 0
 times, …`. `ran dry` counts the times the board's buffer emptied: the player paused, or Wi-Fi stalled for longer
 than the buffer.
+
+**Providers.** The channel knows nothing of who plays. What there is to play, what plays now and the orders to it
+go through *music providers*, small modules inside the bridge (`keryx_bridge/providers/`), each behind the same few
+questions and orders:
+
+| Provider | What it is | What it can do |
+|---|---|---|
+| `spotify` | [Spotify](#spotify): its Connect receiver on this machine plays, the bridge's own read-only client of Spotify's Web API finds | search, the user's playlists and saved tracks, play and queue by id, what plays and what is paused, the queue, pause, resume, next, previous, shuffle, repeat, seek. Without a receiver on the machine it only finds |
+| `mpris` | any MPRIS player on the machine's session bus (`busctl`) | what it plays, pause, resume, next, previous |
+
+Which are on is `providers` in the `[music]` table of [the settings file](#the-settings-file), in order of
+preference: `providers = ["spotify", "mpris"]`. Without the key, every provider that can work on the machine is on
+(Spotify where its receiver is installed); `providers = []` turns them all off. A change is taken without a
+restart, and `keryx-bridge check` lists the providers that are on and what each can do there. A thing found has an id
+that starts with its provider's name (`spotify:track:…`), so the id alone says who plays it. One provider plays at a
+time: when one starts, what another was playing is paused; pause, skip and "what plays" go to whichever plays now.
+Adding a provider (a player with a local library, say) is a module in `keryx_bridge/providers/`, whose own words say
+what it has to answer.
+
+**The music tools.** One set, the same for the voice model and for the clients of
+[the bridge's own MCP server](#the-speaker-as-an-mcp-server) (Hermes), described once in
+`keryx_bridge/capabilities.py`. No tool, argument or schema names a provider: results are labelled with theirs.
+
+| Tool | What it does | Offered when |
+|---|---|---|
+| `search_music` | `query`, `kinds` (track, album, artist, playlist) and `limit` of each kind: what every provider that can search found, each result with its provider and its id | a provider that is on can search |
+| `music_library` | `what`: the user's `playlists`, their `saved` tracks, or the `items` of one playlist by its `id` | a provider that is on has a library |
+| `play_music` | plays what an `id` names, `when`: `now`, or `queue` after what plays | a provider that is on can play, or find: where nothing can play what was found (no receiver), the answer says so |
+| `music_control` | `action`: `pause`, `resume`, `next`, `previous`, `shuffle_on`, `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, or `seek` with a `position` in seconds | music plays from this machine, and a provider is on |
+| `now_playing` | what plays now, as far as it is known | music plays from this machine |
+| `get_queue` | what plays and every track queued after it | a provider that is on has a queue |
+| `mute_music`, and for clients `music_settings` | the music's mute on the board, the five settings of the mix | music plays from this machine |
+
+The words of these descriptions, and of the "Music" part of the voice model's prompt, decide whether the speaker
+finds and plays what it was asked for; they were tuned on a real speaker and are written as bare steps, without
+reasons (an explanation made an agent decline more often, see "Hermes" below). They make the model search first, ask
+for the kinds that were meant and three of each, play in the same turn without asking which result was meant unless
+they are really different things, and never make an id up. Change them only with a measurement over several
+conversations (`tools/fake_board.py --say "Включи …"` shows the calls in the bridge's log).
 
 **What is playing.** The bridge tells, as far as its machine knows it: whether anything plays and for how long, the
 program whose stream is linked to the sink (`pw-dump`) with the tags it gave PipeWire (title, artist, album; for
@@ -603,31 +650,87 @@ While music plays the bridge looks every 5 s, and every 10 s while a track is pa
 conversation's prompt never waits for it; the log says when what plays changes (`music: playing, …`,
 `music: paused in Spotify: …`).
 
-**Working what plays.** The same sources take orders, from the voice model (`music_control`, `play_music`),
-from `./music.sh` and from `POST /keryx/music-control`:
+**Finding music.** `search_music` asks every provider that can search at once, each for no longer than its own
+timeout (6 s), so a slow or failing one costs only its own results and is named in the answer (`"failed"`):
+`{"results": [{"provider": "spotify", "id": "spotify:track:…", "kind": "track", "title": …, "artist": …,
+"album": …}, …]}`, grouped in the providers' order. `music_library` reads the user's own music the same way. People
+have both as `./music.sh search get lucky daft punk`, `./music.sh library playlists` (or `saved`, or `items <ID>`),
+and as `GET /keryx/music-search` and `GET /keryx/music-library`. What is found is played by its id.
+
+**Working what plays.** The providers take orders, from the voice model and from agents (`music_control`,
+`play_music`), from `./music.sh` and from `POST /keryx/music-control`:
 
 | Order | What it does | Who carries it out |
 |---|---|---|
 | `./music.sh pause`, `resume` | pause what plays; resume what was paused, also after the channel has closed | Spotify's receiver over its local control (`soloist ctl pause` / `play`), or an MPRIS player (`busctl`) |
 | `./music.sh next`, `previous` | the next track; the previous one, or the start of this one when there is none | the same |
 | `./music.sh shuffle_on`, `shuffle_off` | shuffle | Spotify's receiver |
-| `./music.sh play spotify:album:<ID>` | play a Spotify track, album, artist or playlist on the speaker, in place of what plays; the speaker becomes Spotify's active device by itself | Spotify's receiver (`soloist ctl play <uri>`) |
-| `./music.sh queue spotify:track:<ID>` | add a track after what plays | Spotify's receiver |
+| `./music.sh repeat_one`, `repeat_all`, `repeat_off` | repeat the track, or the album or playlist that plays | Spotify's receiver (`soloist ctl repeat track` / `context` / `off`) |
+| `./music.sh seek 90` | move to a position in the track, in seconds or as `1:30` | Spotify's receiver (`soloist ctl seek <ms>`) |
+| `./music.sh play <ID>` | play what an id names (a track, an album, an artist, a playlist), in place of what plays; with Spotify the speaker becomes its active device by itself | the provider whose id it is: Spotify's receiver (`soloist ctl play <uri>`) |
+| `./music.sh queue <ID>` | add a track after what plays | the same |
 | `./music.sh mute`, `unmute` | silence the music while it goes on, and bring it back | the board: the bridge sends it a level at which nothing is heard (`music_set`) |
 
 - Nothing of this goes through Spotify's Web API: the receiver is on the same machine, and an order takes 0.1–0.9 s
   with the look at what came of it. `soloist ctl` itself says nothing, so the bridge asks the receiver before
   (is there anything to pause, is there a next track) and after (which track it is now), and answers with that:
   `{"status": "paused", "title": "…", "artist": "…"}`, `{"status": "there is no next track", …}`,
-  `{"error": "…"}`. What plays from anything else (`pw-play`) cannot be worked: the answer says so.
-- Finding music is not the receiver's job: the model searches Spotify with the tools of an MCP server
-  ([MCP servers for the voice model](#mcp-servers-for-the-voice-model): `search`, the user's playlists and saved
-  tracks are enough) and gives the URI to `play_music`. [Spotify](#spotify) below says how the receiver and that
-  server are set up.
+  `{"error": "…"}`. What plays from anything else (`pw-play`) cannot be worked: the answer says so, and so does an
+  order the provider that plays cannot carry out (an MPRIS player has no seek here).
+- Finding music is not the receiver's job: the `spotify` provider asks Spotify's Web API with the bridge's own
+  client, and what comes back is a Spotify URI, which is the id the receiver plays. [Spotify](#spotify) below says
+  how the receiver and that client are set up.
 - The mute is the speaker's, not the player's: it works for whatever plays, leaves Spotify's own volume where the
   user put it, and comes back at the `gain` setting, also one changed meanwhile. Keryx's voice is not affected.
   It lasts until `unmute`, until new music is asked for with `play`, or until the bridge restarts; while it is on,
   `now_playing`, the prompt's line and the answers to orders say `muted`.
+
+**Hermes.** The agent plays through the speaker, with the same music tools, over
+[the bridge's own MCP server](#the-speaker-as-an-mcp-server): `search_music`, then `play_music` with the id found.
+It needs no music service of its own, and whatever it plays comes out of this speaker, never out of whichever
+device the account happens to be active on. Plain requests (play this, pause, next) the voice model does itself, in a
+fraction of a second; music as part of a larger task ("something calm for the evening", music at a set time) goes to
+Hermes, and the bridge's prompt for it (`prompts/live-agent.md`) gives the steps. In a chat with Hermes there is no
+bridge and no such prompt in between, so the same steps go into the profile's `SOUL.md`, where they are always in
+context:
+
+```markdown
+## Music on this speaker
+
+To play music on this speaker:
+
+1. `mcp__keryx__search_music` {"query": "<what was asked for>", "kinds": "track", "limit": 3}  (or "album", "artist",
+   "playlist")
+2. `mcp__keryx__play_music` {"id": "<the id found>", "when": "now"}
+
+Step 1 is the search for everything asked for by name: a song, an album, an artist. Ids or Spotify links the user
+gave go straight into step 2, one call each: the first with "when": "now", the others with "when": "queue". Then say
+in a few words what plays.
+
+Pause, resume, next, previous: `mcp__keryx__music_control` {"action": "pause"} (or "resume", "next", "previous",
+"shuffle_on", "shuffle_off", "repeat_one", "repeat_all", "repeat_off"; "seek" with "position" in seconds). Queue:
+step 1, then `mcp__keryx__play_music` with "when": "queue". What plays: `mcp__keryx__now_playing`; the queue:
+`mcp__keryx__get_queue`.
+
+Only for "мой плейлист …": `mcp__keryx__music_library` {"what": "playlists"}, then `mcp__keryx__play_music` with the
+playlist's id. Only for "мои любимые": `mcp__keryx__music_library` {"what": "saved"}, then `mcp__keryx__play_music`:
+the first id with "when": "now", the others with "when": "queue".
+```
+
+Three things made the agent play reliably in a plain chat (gpt-6.2-sol; counted over fresh sessions, each a single
+request such as "включи Get Lucky") when it still played with a third-party Spotify server's tools, and each of them
+alone did not; they are kept, and have not been counted again with the speaker's own tools:
+
+- The rule as steps and nothing else. Written as an explanation (the subscription, what may be played, what not to
+  answer) the same content made the model decline more often, with "I cannot start it from Spotify's catalogue,
+  send me the audio file": 1 of 5 played, against 12 of 12 with the bare steps.
+- No `spotify` skill (`skills: disabled: [spotify]` in the profile's `config.yaml`). Hermes ships one that describes
+  the tools of its own Spotify plugin; the agent opens it on every music request, and whatever its text the answer
+  after reading it was often the refusal: 9 of 15 played with the skill, 12 of 12 without.
+- The tools as functions (`tools: tool_search: enabled: off`). Behind Hermes' tool search the agent has to discover
+  the play tool before it can call it, and when it did not take that step it answered that it could not play. The
+  price is the prompt: about 35 thousand tokens a request with the servers of that profile instead of about 14
+  thousand (nearly all of it read from the cache); the time to an answer is the same, 8–12 s.
 
 ## Spotify
 
@@ -757,6 +860,12 @@ listens for the app; a user unit cannot filter addresses), and PipeWire, through
 plays on that machine (music only: the board's microphone reaches the bridge over the network, not through
 PipeWire).
 
+- `GET /keryx/music-search?q=get+lucky` — what the music providers that are on find, optionally with
+  `kinds=track,album,artist,playlist` (tracks without it) and `limit=N` of each kind (3):
+  `{"results": [{"provider": "spotify", "id": "spotify:track:…", "kind": "track", "title": …, "artist": …}]}`, and
+  `"failed": {"<provider>": why}` for one that did not answer; 409 with `{"error": …}` when none did
+- `GET /keryx/music-library?what=playlists` (or `saved`, or `items&id=<a playlist's id>`), optionally with `limit=N`
+  and `offset=N` — the user's own music, answered the same way, with `"total": {"<provider>": how many in all}`
 ## HTTP control
 
 For people and their scripts: what the `keryx-bridge` commands and the shell scripts at the repository's root call.
@@ -781,9 +890,11 @@ On the bridge's port, with the board's token, `Authorization: Bearer <KERYX_BRID
   "muted": false}`, how music is mixed with the voice (see Music); `POST /keryx/music-settings` with any of the five
   settings changes them at once and for good, and answers the same way
 - `POST /keryx/music-control` with `{"action": "pause"}` (or `resume`, `next`, `previous`, `shuffle_on`,
-  `shuffle_off`, `mute`, `unmute`), or `{"action": "play", "uri": "spotify:album:…"}` (or `queue`) — an order to
-  what plays, or the music's mute; answers with what came of it, 409 with `{"error": …}` when it could not be done
-- `GET /keryx/music-queue` — what plays and every track queued after it (Spotify's receiver; see Music):
+  `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, `mute`, `unmute`), `{"action": "seek", "value": 90}`
+  (seconds), or `{"action": "play", "id": "spotify:album:…"}` (or `queue`; the id as a search or the library gave
+  it, `"uri"` is taken too) — an order to what plays, or the music's mute; answers with what came of it, 409 with
+  `{"error": …}` when it could not be done
+- `GET /keryx/music-queue` — what plays and every track queued after it (a provider that has a queue; see Music):
   `{"playing": true, "title": …, "queue": [{"n": 1, "title": …, "artist": …, "uri": …, "from": "queue"}], "count": 4}`
 - `GET /keryx/music` — the board's: the music as the body, while some plays (see Music)
 - `GET /keryx/wakes?count=N` — the latest wakes in the wake log, newest first

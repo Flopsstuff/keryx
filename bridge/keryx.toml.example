@@ -24,7 +24,8 @@
 
 # --- Clients of the bridge's own MCP server -----------------------------------------------------------------------
 # The bridge is an MCP server too, at http://<this machine>:8765/keryx/mcp: the speaker as tools (set_volume,
-# mute_microphone, say, end_conversation, speaker_status, the music, …) for the agent and for any other program
+# mute_microphone, say, end_conversation, speaker_status, and the music: search_music, play_music, music_control,
+# …) for the agent and for any other program
 # that is to work the speaker, on this machine or another. One table a client, with the setting in bridge.env that
 # holds the token it sends as `Authorization: Bearer …`; make one with
 #     python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
@@ -42,8 +43,16 @@
 kind = "hermes"
 
 # --- Music --------------------------------------------------------------------------------------------------------
-# Where the music comes from and what takes the orders to it, in the order they are asked. Read and kept, not
-# acted on yet: the bridge works Spotify's receiver on this machine and any MPRIS player, as bridge/README.md,
-# "Music", describes.
-[music]
-providers = ["spotify", "mpris"]
+# The music providers that are on, in order of preference: who finds music, tells what plays and takes the orders to
+# it. The voice model and the clients above get one set of music tools over all of them; a search asks every
+# provider that can search, and its results come in this order. bridge/README.md, "Music".
+#   spotify   Spotify: its receiver on this machine plays (bridge/README.md, "Spotify"), and the bridge's own client
+#             of its Web API finds music (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in bridge.env) and reads the
+#             user's playlists and saved tracks (`keryx-bridge spotify login`). Without a receiver it only finds.
+#   mpris     any MPRIS player on this machine's session bus: what it plays, pause, resume, next, previous
+# Without `providers`, as here, every provider that can work on this machine is on: Spotify where its receiver is
+# installed, and MPRIS. `providers = []` turns them all off (what plays into the sink is still heard, and can be
+# muted). A change is taken without a restart.
+#
+#[music]
+#providers = ["spotify", "mpris"]

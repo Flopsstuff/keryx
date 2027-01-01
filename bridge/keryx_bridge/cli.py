@@ -3,7 +3,8 @@
   keryx-bridge run [options]     the bridge itself (what the systemd service runs)
   keryx-bridge check             settings, the prompts, voice ID, Hermes and xAI (a client secret for a
                                  conversation, by which credential; text-to-speech), the settings file (keryx.toml)
-                                 with its MCP servers and the clients of the bridge's own, without a board
+                                 with its MCP servers and the clients of the bridge's own, the music providers
+                                 that are on and what each can do here, without a board
   keryx-bridge xai login|status|logout|secret   the bridge's own sign-in to the xAI subscription, which the
                                  conversations then run on; `secret` mints a client secret and says how
   keryx-bridge phrases [--refresh]   what the speaker says when a conversation cannot start: record the
@@ -20,15 +21,22 @@
   keryx-bridge music [duck|attack|release|gain|fade VALUE]   the music's settings in a running bridge, or change
                                  one: times quieter during a conversation, ms down, ms back, dB against the
                                  answers, ms of fade in and out
-  keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|mute|unmute   an order to what plays, or
-                                 the music's own mute (it goes on, unheard)
-  keryx-bridge music play|queue URI   play a Spotify URI on the speaker, or add a track to the queue
+  keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|repeat_off|repeat_all|repeat_one|mute|unmute
+                                 an order to what plays, or the music's own mute (it goes on, unheard)
+  keryx-bridge music seek SECONDS   move to a position in the track that plays (90, or 1:30)
+  keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N] [--json]   what the music
+                                 providers that are on find, each result with its id (tracks without --kinds)
+  keryx-bridge music library playlists|saved|items ID [--limit N] [--offset N] [--json]   the user's own music:
+                                 their playlists, their saved tracks, the tracks of one playlist
+  keryx-bridge music play|queue ID   play what an id names on the speaker (any provider's, as search or the
+                                 library gave it), or add a track to the queue
   keryx-bridge music now         what plays, as far as it is known: the track, the position, paused, muted
-  keryx-bridge music queue       and every track queued after it (Spotify on the speaker)
+  keryx-bridge music queue       and every track queued after it (where the player has a queue)
   keryx-bridge services [--refresh]   the services the voice model is told Hermes has (its MCP servers),
                                  from the bridge's file of them; --refresh asks every server anew
   keryx-bridge spotify login|status|logout|search|playlists|saved|items   the bridge's read-only use of
-                                 Spotify's Web API: the sign-in for the user's library, and what it answers
+                                 Spotify's Web API, which the music provider "spotify" finds music with: the
+                                 sign-in for the user's library, and what it answers without a bridge running
   keryx-bridge wakes [N]         the latest N (10) wakes in the wake log: id, time, score, label
   keryx-bridge wake-label false|true|none [ID]   label a wake in the wake log, the latest without an ID
 """
@@ -41,6 +49,7 @@ import pathlib
 import socket
 import sys
 import time
+from urllib.parse import urlencode
 
 import aiohttp
 
@@ -167,6 +176,7 @@ async def check_services():
                                   " (the bridge records the rest when it starts, or `keryx-bridge phrases`)"))
         await servers.refresh(session)  # reads the settings file, and asks the MCP servers it names
         check_settings(report)
+        await check_music(report, session)
         url, headers = ntfy_settings()
         if not url:
             print("  --   ntfy announcements off: no KERYX_NTFY_URL")
@@ -214,10 +224,41 @@ def check_settings(report):
     for name, client in settings.clients.items():
         why = client.shut_out(env("KERYX_BRIDGE_TOKEN", ""))
         report(why is None, f"client {name} of the bridge's MCP server", why or f"token in {client.token_env}")
-    for what, table in (("agent", settings.agent), ("music", settings.music)):
+    for what, table in (("agent", settings.agent),):
         if table:
             print(f"  --   [{what}] of the settings file, kept and not acted on yet: "
                   f"{json.dumps(table, ensure_ascii=False)}")
+
+
+async def check_music(report, session):
+    """The music (music.py): whether this machine has a channel for it to the board, the providers that are on, as
+    the settings file says or by default, what each can do here, and for Spotify whether its Web API takes the app's
+    keys (search) and the user is signed in (the library)."""
+    from .music import chosen
+    from .music import settings as channel
+    from .providers import SEARCH
+
+    command, sink, off = channel()
+    print("  --   music to the board: " + (f"what plays into the PipeWire sink {sink!r} here" if command else
+                                           f"none from this machine ({off}); its providers still find music"))
+    listed, remarks = settings.music.get("providers"), []
+    providers = chosen(listed, say=remarks.append)
+    can = "; ".join(f"{p.name}: " + ("finds music, " if SEARCH in p.can else "")
+                    + (f"cannot play here ({why})" if (why := p.here()) else "plays") for p in providers)
+    wrong = [remark for remark in remarks if "though" not in remark]  # a provider that cannot play here is said above
+    report(not wrong, "music providers", ("as the settings file says" if listed is not None else
+                                          "every one that can work here") + f": {can or 'none'}"
+           + "".join(f"; {remark}" for remark in wrong))
+    if any(p.name == "spotify" for p in providers):
+        known = spotify_web.status()
+        try:
+            await spotify_web.app_token(session)
+            report(True, "Spotify's Web API", "it takes the app's keys: search works")
+        except spotify_web.SpotifyError as e:
+            report(False, "Spotify's Web API", f"search does not work: {e}")
+        print("  --   Spotify sign-in, for the user's playlists and saved tracks: " + (
+            f"kept in {known['store']}" if known["signed_in"] else
+            f"{'has ended' if known['lapsed'] else 'none'}: run `{spotify_web.LOGIN_COMMAND}`"))
 
 
 async def control(method, path, body=None, timeout=10):
@@ -334,6 +375,69 @@ def pair(argv):
         sys.exit(1)
 
 
+def music(rest):
+    """`keryx-bridge music …`: the music of the bridge running on this machine; what to exit with."""
+    def answered(status, answer):
+        print(json.dumps(answer, ensure_ascii=False))
+        return 0 if status == 200 else 1
+
+    if rest[:1] in (["search"], ["library"]):
+        parser = argparse.ArgumentParser(prog=f"keryx-bridge music {rest[0]}")
+        if rest[0] == "search":
+            parser.add_argument("words", nargs="+", help="what to look for")
+            parser.add_argument("--kinds", default="track", help="track,album,artist,playlist (%(default)s)")
+            parser.add_argument("--limit", type=int, default=3, help="of each kind (%(default)s)")
+        else:
+            parser.add_argument("what", choices=["playlists", "saved", "items"])
+            parser.add_argument("id", nargs="?", help="with items: the playlist's id")
+            parser.add_argument("--limit", type=int, help="how many (as many as the provider gives by itself)")
+            parser.add_argument("--offset", type=int, default=0, help="how many to skip (%(default)s)")
+        parser.add_argument("--json", action="store_true", help="the answer as the bridge gives it")
+        args = parser.parse_args(rest[1:])
+        asked = {"q": " ".join(args.words), "kinds": args.kinds, "limit": args.limit} if rest[0] == "search" else \
+            {key: value for key in ("what", "id", "limit", "offset") if (value := getattr(args, key)) is not None}
+        status, answer = asyncio.run(control("GET", f"music-{rest[0]}?{urlencode(asked)}", timeout=30))
+        if args.json or "results" not in answer:
+            return answered(status, answer)
+        for item in answer["results"]:  # a line a result: its id first, which `music play` takes
+            by = item.get("artist") or item.get("owner") or item.get("show")
+            more = [f"album {item['album']!r}" if item.get("album") else "", str(item.get("year", "")),
+                    f"{item['tracks']} tracks" if "tracks" in item else ""]
+            print(f"{item.get('id')}  {item.get('provider')} {item.get('kind')}: {item.get('title')!r}"
+                  + (f" by {by}" if by else "") + "".join(f", {word}" for word in more if word))
+        for name, total in (answer.get("total") or {}).items():
+            print(f"({name}: {total} in all)")
+        for name, why in (answer.get("failed") or {}).items():  # a provider's own trouble, in its words
+            print(f"{name}: {why}", file=sys.stderr)
+        if not answer["results"] and not answer.get("failed"):
+            print("(nothing found)")
+        return 0 if status == 200 else 1
+    if rest == ["now"]:
+        status, answer = asyncio.run(control("GET", "status"))
+        return answered(status, answer.get("now_playing") if status == 200 else answer)
+    if rest == ["queue"]:
+        return answered(*asyncio.run(control("GET", "music-queue")))
+    if len(rest) == 2 and rest[0] in ("play", "queue"):
+        return answered(*asyncio.run(control("POST", "music-control", {"action": rest[0], "id": rest[1]})))
+    if len(rest) == 2 and rest[0] == "seek":
+        try:
+            seconds = 0.0
+            for part in rest[1].split(":"):  # 90, or 1:30
+                seconds = seconds * 60 + float(part)
+        except ValueError:
+            sys.exit("keryx-bridge music seek SECONDS (90, or 1:30)")
+        return answered(*asyncio.run(control("POST", "music-control", {"action": "seek", "value": seconds})))
+    if len(rest) == 1:
+        return answered(*asyncio.run(control("POST", "music-control", {"action": rest[0]})))
+    if len(rest) in (0, 2):
+        try:
+            body = {rest[0]: float(rest[1])} if rest else None
+        except ValueError:
+            sys.exit("keryx-bridge music duck|attack|release|gain|fade NUMBER")
+        return answered(*asyncio.run(control("POST" if rest else "GET", "music-settings", body)))
+    sys.exit(f"unknown command music {' '.join(rest)!r}\n\n{__doc__.strip()}")
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help"):
@@ -399,27 +503,8 @@ def main():
         status, answer = asyncio.run(control("POST", "end", {"now": bool(rest)}))
         print(json.dumps(answer, ensure_ascii=False))
         sys.exit(0 if status == 200 else 1)
-    elif command == "music" and rest == ["now"]:
-        status, answer = asyncio.run(control("GET", "status"))
-        print(json.dumps(answer.get("now_playing") if status == 200 else answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and rest == ["queue"]:
-        status, answer = asyncio.run(control("GET", "music-queue"))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and (len(rest) == 1 or len(rest) == 2 and rest[0] in ("play", "queue")):
-        body = {"action": rest[0]} | ({"uri": rest[1]} if len(rest) == 2 else {})
-        status, answer = asyncio.run(control("POST", "music-control", body))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and len(rest) in (0, 2):
-        try:
-            body = {rest[0]: float(rest[1])} if rest else None
-        except ValueError:
-            sys.exit("keryx-bridge music duck|attack|release|gain|fade NUMBER")
-        status, answer = asyncio.run(control("POST" if rest else "GET", "music-settings", body))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
+    elif command == "music":
+        sys.exit(music(rest))
     elif command == "wakes" and len(rest) <= 1 and all(x.isdigit() for x in rest):
         status, answer = asyncio.run(control("GET", f"wakes?count={rest[0] if rest else 10}"))
         if status != 200:

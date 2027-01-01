@@ -1,8 +1,8 @@
 """Music providers: whatever can play music on this machine, each behind the same few questions and orders.
 
 The music module (music.py) owns the channel to the board and knows nothing of any one player. What plays, what can
-be found to play and the orders to it go through the providers that are on (KERYX_MUSIC_PROVIDERS, in order of
-preference), each an object of a class here:
+be found to play and the orders to it go through the providers that are on (`providers` in the [music] table of the
+settings file, keryx.toml, in order of preference), each an object of a class here:
 
     spotify.py   Spotify: its Connect receiver on this machine for everything that plays, Spotify's Web API
                  (spotify_web.py, read-only) for search and the user's library
@@ -185,7 +185,7 @@ class Provider:
         raise NotImplementedError(f"{self.label or self.name} does not tell what is in a playlist")
 
 
-# the providers there are, by name, in the order they are preferred when KERYX_MUSIC_PROVIDERS does not say; at the
+# the providers there are, by name, in the order they are preferred when the settings file does not say; at the
 # end, since their modules take what is above from this one
 from .mpris import Mpris  # noqa: E402
 from .spotify import Spotify  # noqa: E402
