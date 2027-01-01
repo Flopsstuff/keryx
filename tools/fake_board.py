@@ -16,7 +16,8 @@ Hermes, in a session of its own: Hermes may use its tools on the real speaker, s
 
 The script is three lines of the user's: at the wake word (the volume: the model's own tool), after the first thing
 Keryx says (a question it is told to hand to the agent), and once Keryx has been quiet for four seconds after its
-second (a goodbye). --say replaces them, in order.
+second, not counting the time the agent works, which the board's thinking sound tells (a goodbye). --say replaces
+them, in order.
 """
 
 import argparse
@@ -77,6 +78,7 @@ class Board:
         self.echo = np.zeros(MIC_RATE // 10, np.int16)  # playback on its way back into the microphone
         self.started = None
         self.plays = 0
+        self.thinking = False  # the board's thinking sound is on: the agent works, and Keryx has more to say
         self.volume = 50
         self.stopping = None
         self.last_played = None
@@ -91,7 +93,7 @@ class Board:
             next_at += 0.02
             await asyncio.sleep(max(0.0, next_at - time.monotonic()))
             played, self.buffer = self.buffer[:down], self.buffer[down:]
-            if self.plays >= 2 and not self.play_open and self.last_played and \
+            if self.plays >= 2 and not self.play_open and not self.thinking and self.last_played and \
                     time.monotonic() - self.last_played > 4:
                 self.last_played = None
                 self.events.put_nowait("quiet")  # Keryx has said its piece: the user wraps up
@@ -138,6 +140,7 @@ class Board:
             if kind == "play_start":
                 log(f"play_start {message['rate']}")
                 self.play_open, self.play_ending = True, False
+                self.thinking = False  # anything louder stops the thinking sound, on the real board too
                 if self.args.stop_after is not None and not self.stopping:
                     self.stopping = asyncio.create_task(self.stop())
             elif kind == "play_end":
@@ -159,6 +162,9 @@ class Board:
                 log("listen_stop")
                 self.streaming = False
                 self.over.set()
+            elif kind == "sound":
+                log(json.dumps(message, ensure_ascii=False))
+                self.thinking = message.get("name") == "thinking"
             else:
                 log(json.dumps(message, ensure_ascii=False))
 

@@ -120,7 +120,8 @@ bridge/.venv/bin/python tools/fake_board.py ws://127.0.0.1:8799/keryx
 
 The script is three lines of the user's: at the wake word ("сделай потише": the volume tool), after the first thing
 Keryx says ("спроси у агента, сколько будет два плюс два": a question it is told to hand to Hermes), and once Keryx
-has been quiet for four seconds after its second (a goodbye, on which the model ends the conversation).
+has been quiet for four seconds after its second, not counting the time Hermes works (a goodbye, on which the model
+ends the conversation).
 Both logs together show what happened: the board's `play_start` / `play_stop` / `volume`, and the bridge's timing.
 
 | Option | What |
