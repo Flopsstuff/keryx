@@ -597,7 +597,9 @@ class Music:
         except Exception as e:  # noqa: BLE001 - the music that was asked for plays all the same
             answer = {"error": repr(e)}
         log(f"music: {name} was playing and is paused for it: {json.dumps(answer, ensure_ascii=False)[:120]}")
-        return {"still_playing": name} if "error" in answer else {"paused_other": name}
+        # a player may take the order and play on: then both sound, and the answer is not to say otherwise
+        return {"still_playing": name} if "error" in answer or answer.get("status") == "playing" \
+            else {"paused_other": name}
 
     async def source(self):
         """Who takes the orders now: (the provider, what it said of its music, to give back with the order);
