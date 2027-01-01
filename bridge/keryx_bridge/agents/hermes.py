@@ -151,6 +151,8 @@ class Hermes(Agent):
             return self.away(True, f"Hermes at {self.url} does not take the key (HTTP {status}): HERMES_API_KEY in "
                              f"{where} " + ("has to be" if self.headers else "is not set; it is")
                              + " the API_SERVER_KEY of Hermes' own .env")
+        if status == 429 or status >= 500:  # Hermes restarting, or a proxy in front of it: away, not a wrong address
+            return self.away(False, f"Hermes at {self.url} answers HTTP {status}: it may be starting, or busy")
         try:
             if status != 200:
                 raise ValueError(f"HTTP {status}")
