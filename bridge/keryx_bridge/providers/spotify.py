@@ -172,12 +172,17 @@ class Spotify(Provider):
                 return {"error": "Spotify's receiver did not take it"}
             was = before.get("uri"), before.get("context_uri")
 
+            def asked_for(s):
+                # an artist plays as a list of its own, with the artist's ID in its name
+                return uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
+            elsewhere = asked_for(before) and not before.get("active")  # it plays already, on another device
+
             def started(s):
-                # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was,
-                # on this speaker (the account's playback changing on another device is not this order's doing)
+                # what was asked for, or just: not what it was. On this speaker, where the account's playback on
+                # another device could pass for it: the same music there before the order, or a change of track
                 return s.get("status") in GOING and (
-                    uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
-                    or (s.get("active") and (s.get("uri"), s.get("context_uri")) != was))
+                    asked_for(s) and (s.get("active") or not elsewhere)
+                    or s.get("active") and (s.get("uri"), s.get("context_uri")) != was)
             now = await settled(self.now, started)
             if not now or not started(now):  # settled() gives its last answer also when the time is up
                 return {"error": "Spotify did not start it: the receiver may be offline, or the URI is not playable"}
