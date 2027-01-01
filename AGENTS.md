@@ -7,8 +7,9 @@ Guidance for AI coding agents working in this repository.
 
 Keryx is a voice interface to the [Hermes agent](https://github.com/NousResearch/hermes-agent). A XIAO ESP32S3 on a
 Seeed reSpeaker Flex (XMOS XVF3800 mic-array DSP) runs the "Hey Keryx" wake word on the device, then streams the
-microphone over Wi-Fi to a **voice bridge** next to Hermes; the bridge does xAI streaming speech-to-text, asks
-Hermes' OpenAI-compatible API, turns the reply into speech with xAI TTS and streams it back to the board.
+microphone over Wi-Fi to a **voice bridge** next to Hermes; the bridge gives the conversation to xAI's realtime
+voice model, which talks by itself and hands work to Hermes through Hermes' OpenAI-compatible API, and streams the
+model's speech back to the board.
 
 | Path | What |
 |---|---|
@@ -16,7 +17,7 @@ Hermes' OpenAI-compatible API, turns the reply into speech with xAI TTS and stre
 | `bridge/` | the voice bridge, an installable Python package (`keryx_bridge`, command `keryx-bridge`) run as a systemd user service |
 | `wakeword/` | data generation, training (PyTorch) and C export of the wake word model |
 | `voiceid/` | voice ID: recording the household, speaker embedding models, calibration, the live stand; makes the bundle the bridge's `keryx_bridge/voiceid.py` loads |
-| `tools/` | Mac bench tools: `converse.py` (the bridge pipeline over the board's USB sound card), `listen.py`, the mic-array `dashboard`, `xvf` control client |
+| `tools/` | Mac bench tools: `usb_board.py` (the board on USB as a board of the bridge), `fake_board.py` (a board that is not there, with a scripted user, to try a bridge), `listen.py`, the mic-array `dashboard`, `xvf` control client |
 | `cad/` | printed parts (mic hat, encoder knob): Onshape FeatureScript features (`.fs`) and their STLs |
 | `setup.sh`, `say.sh`, `set_volume.sh`, `mute.sh`, `unmute.sh`, `console.sh`, `end.sh`, `wake_label.sh`, `music.sh` | one-step install on the bridge host; speak, set the volume, mute the microphone, run console commands, end the conversation, label a false wake, set how music is mixed with the voice and work what plays (pause, next, mute…) through a running bridge |
 
@@ -31,13 +32,13 @@ everything below, and read the relevant one before changing a part:
 | [docs/flashing.md](docs/flashing.md) | putting a release on a board: the XVF3800's I2S firmware, `flash_release.py` / `setup.sh`, checking, pairing, troubleshooting |
 | [docs/building.md](docs/building.md) | ESP-IDF, building, development flashing, the console, versions, releases |
 | [firmware/README.md](firmware/README.md) | every firmware project and component, all console commands, the bridge protocol v1, measurements |
-| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, HTTP control, music and Spotify |
+| [bridge/README.md](bridge/README.md) | installing and running the bridge, pairing (also from another computer), commands, settings, the conversation, signing in to xAI, HTTP control, music and Spotify |
 | [wakeword/README.md](wakeword/README.md) | wake word data, training and export to the firmware |
 | [voiceid/README.md](voiceid/README.md) | voice ID: recordings, models, calibration, measurements, deploying to the bridge |
-| [tools/README.md](tools/README.md) | the Mac bench tools, `converse.py` |
+| [tools/README.md](tools/README.md) | the Mac bench tools, `fake_board.py` |
 | [cad/README.md](cad/README.md) | the printed parts, their parameters, editing them in Onshape (FeatureScript MCP server) |
 | [docs/respeaker-flex-xvf3800.md](docs/respeaker-flex-xvf3800.md) | the board: pins, free GPIOs and I2C, XVF3800 parameters and output mux, I2S mode, switching its firmware |
-| [docs/speech-providers.md](docs/speech-providers.md) | STT/TTS providers compared and the latency measurements behind choosing xAI |
+| [docs/speech-providers.md](docs/speech-providers.md) | history: STT/TTS providers compared and the latency measurements behind choosing xAI, made for the chained pipeline that the realtime voice model replaced |
 
 When you change behaviour that one of them describes, update it in the same commit.
 
@@ -69,21 +70,23 @@ bridge is gone), `wake`, `volume [0-100|up|down]`, `sound wake|thinking|stop|end
 `xvf get|set|write`, `i2c scan|read|write`, `ring …`, `ota …`, `stt channel`, pairing with `set ssid|password|bridge|token`, `config`,
 `erase`, `wifi scan`, `net check <host> <port>`, and `bootloader` / `reboot`; every answer ends with an `ok` or `error`
 line. The full list is in `firmware/README.md#keryx`. Only one process can
-hold the port, so stop `converse.py` / `listen.py` / monitors before flashing.
+hold the port, so stop `usb_board.py` / `listen.py` / monitors before flashing.
 
 Bridge:
 
 ```bash
 bridge/install.sh                        # venv in bridge/.venv, ~/.config/keryx/bridge.env, systemd user service
-bridge/.venv/bin/keryx-bridge check      # settings, prompt, Hermes and xAI reachability — the bridge's smoke test
-bridge/.venv/bin/keryx-bridge run --echo # no Hermes: says back what it heard (tests the audio path)
+bridge/.venv/bin/keryx-bridge check      # settings, prompts, Hermes, and xAI: a real client secret for a conversation
+                                         # (says by which credential) and text-to-speech — the bridge's smoke test
+bridge/.venv/bin/keryx-bridge xai login  # sign the bridge in to the xAI subscription; without it XAI_API_KEY pays
 bridge/.venv/bin/keryx-bridge pair       # board on USB: writes Wi-Fi, this host's ws:// URL and the token into it
-journalctl --user -u keryx-bridge -f     # logs: wall clock + ms since the wake word for every pipeline step
+journalctl --user -u keryx-bridge -f     # logs: wall clock + ms since the wake word for every step of a conversation
 ```
 
 In a development checkout the bridge reads the repository's `.env` (keys `XAI_API_KEY`, `HERMES_API_KEY`,
-`HERMES_URL`, `KERYX_BRIDGE_TOKEN`, …; see `bridge/bridge.env.example`). `tools/converse.py --echo` runs the same
-pipeline with the board on USB (`cd tools && .venv/bin/python converse.py`).
+`HERMES_URL`, `KERYX_BRIDGE_TOKEN`, …; see `bridge/bridge.env.example`). To try a change without the speaker, run a
+second bridge on a spare port with a state folder of its own and give it `tools/fake_board.py`, a board and a
+scripted user (tools/README.md); `tools/usb_board.py` is the real board on USB as a board of such a bridge.
 
 Wake word (`wakeword/.venv` for data tools, `wakeword/.venv-train` for PyTorch): the end-to-end check is
 `.venv-train/bin/python export_model.py models/hey_keryx_v4.pt --threshold 0.95 --check`, which compiles the
@@ -144,55 +147,71 @@ Keryx or its "hey" in the transcript the conversation that wake started ends as 
 board keeps Wi-Fi power save off from `wake` or `play_start` until 5 s after the stream and playback end; when idle it
 sleeps (DTIM 3), so the first message to an idle board can take up to ~300 ms.
 
-**Bridge.** `keryx_bridge/voice.py` holds the whole pipeline (conversations, STT, Hermes, TTS, echo filter,
-logging) behind three adapters — a microphone, a speaker and a board — so `server.py` (WebSocket board) and
-`tools/converse.py` (USB board) share it. Behaviours that span several functions and are easy to break:
-- one xAI STT session (Smart Turn) per conversation, open from the wake word until `--follow-up` seconds of
-  silence (`KERYX_FOLLOW_UP`, 7), so follow-ups need no wake word and talking over an answer interrupts it; it ends
-  sooner on a stop phrase (`keryx_bridge/stop_phrases.txt`, a whole utterance, checked on the bridge without Hermes)
-  or the end command (`end.sh`, `POST /keryx/end`, which Hermes runs when told the conversation is over);
-- the bridge keeps no chat history: each request carries only the new utterance with `X-Hermes-Session-Id`, and
-  Hermes loads the history from that session. The session outlives conversations — a wake word within
-  `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 30m) of the last phrase said or heard continues it; the wake word
-  alone does not count — and survives restarts
+**Bridge.** `keryx_bridge/live.py` holds the conversation, a `LiveConversation` for every wake word, and
+`keryx_bridge/voice.py` what lasts longer than one: the `Assistant` (the Hermes session, the session's phrases, the
+notes, voice ID, the request to Hermes), the settings and the log. A conversation works through three adapters — a
+microphone, a speaker and a board — which `server.py` supplies for the board on its WebSocket; the bridge knows one
+kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py` speak the same protocol to it).
+Behaviours that span several functions and are easy to break:
+- the conversation is held by xAI's realtime voice model (`wss://api.x.ai/v1/realtime`) over one WebSocket, full
+  duplex, open from the wake word until `--follow-up` seconds of silence (`KERYX_FOLLOW_UP`, 7), so follow-ups need
+  no wake word and talking over Keryx interrupts it; it ends sooner when the model ends it after a goodbye
+  (`end_conversation`), on the end command (`end.sh`, `POST /keryx/end`), the stop button, a false wake, or when the
+  board stops streaming. There is no other mode: the chained pipeline (speech-to-text → Hermes → text-to-speech,
+  with its echo filter and stop phrases) was removed. Mind the names when adding to `LiveConversation`: `playing()`
+  tells whether Keryx's own speech is coming out of the speaker, and a new method of that name once silently took
+  its place;
+- the session is opened with a short-lived client secret that the bridge mints itself for every conversation
+  (`keryx_bridge/xai.py`): on the xAI subscription the bridge is signed in to (`keryx-bridge xai login`, OAuth's
+  device-code flow, the tokens in `~/.local/state/keryx/xai.json`), else on `XAI_API_KEY`, billed by the minute;
+  `KERYX_XAI_AUTH` leaves one of the two. Nothing of Hermes' installation is used. The key stays required: text to
+  speech outside a conversation (`say.sh`, announcements) and the wake check run on it. A
+  secret that has not come within 15 s counts as xAI being unreachable, and the request for it is left to finish, so
+  that a renewal of the sign-in under way is stored (xAI gives its new refresh token once);
+- when the session cannot start (no credentials, the limit, refused, unreachable, settings xAI did not take) there
+  is no voice to say so: the board plays its "end" sound and the conversation is over. The reason goes to the log in
+  full, but never as an exception's repr: that of a refused WebSocket handshake has the request's headers, with the
+  client secret or the API key;
+- the bridge keeps no chat history for Hermes: each request carries only the new request with
+  `X-Hermes-Session-Id`, and Hermes loads the history from that session. The session outlives conversations — a wake
+  word within `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 30m) of the last phrase said or heard continues it; the
+  wake word alone does not count — and survives restarts
   (`~/.local/state/keryx/session.json`). Interruptions and `say.sh` reach Hermes as bracketed notes before the next
   request (`Assistant.notes`), since Hermes stores whole answers;
-- `text.done` is sent to xAI TTS after every sentence: xAI otherwise holds back each sentence's end until more text
-  arrives, which leaves the speaker silent mid-word while Hermes is still writing. A sentence end inside a wrapping
-  speech tag (`<whisper>…</whisper>`) is not a cut: the prompt lets Hermes use xAI's speech tags, `speakable()` must
-  pass them through, and the echo filter and notes see the text without them (`untagged()`);
-- the echo filter matches STT word timestamps against the intervals the speaker was playing (in microphone
-  frames) and fuzzy-matches the words against what Keryx said;
-- live mode (`--live`, `KERYX_LIVE`, `keryx_bridge/live.py`): a `LiveConversation` takes `Conversation`'s place and
-  gives the whole conversation to xAI's realtime voice model over one WebSocket, full duplex, on the xAI subscription
-  Hermes is signed in with (Hermes' own Python mints the client secret; the bridge never touches Hermes' `auth.json`).
-  The model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` / `cancel_hermes` (Hermes then
-  gets `prompts/live-agent.md`, not `voice.md`), looks up simple current facts with xAI's own `web_search` (run by xAI,
-  no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself (`keryx_bridge/mcp.py`:
-  the bridge is the client and knows nothing about any one server), and works the speaker itself, at once: volume, mute,
-  a false wake, the end of the
+- the model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` / `cancel_hermes` (Hermes
+  gets `prompts/live-agent.md` as its system prompt), looks up simple current facts with xAI's own `web_search` (run
+  by xAI, no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself
+  (`keryx_bridge/mcp.py`: the bridge is the client and knows nothing about any one server), and works the speaker
+  itself, at once: volume, mute, a false wake, the end of the
   conversation, and the music: what is playing and what comes next (`now_playing`), the whole queue (`get_queue`),
   pause, resume, next, previous and shuffle (`music_control`), playing a Spotify URI it found with an MCP server's
   search (`play_music`), and muting the music while it goes on (`mute_music`, not the microphone's mute). Its prompt
   (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers that are on, each with a line on what it is
   for; collected once through Hermes' CLI and Hermes itself into `~/.local/state/keryx/services.json`, again only when
-  the profile's config changes, never when a conversation starts: `keryx-bridge services`). Hermes' answer is spoken
-  word for word, sentence by sentence, as `force_message`s. xAI sends speech many times faster than it is spoken, so
+  the profile's config changes, never when a conversation starts: `keryx-bridge services`). Its voice is
+  `KERYX_LIVE_VOICE`, else `XAI_VOICE`;
+- Hermes' answer is spoken word for word, sentence by sentence, as `force_message`s. A sentence end inside a
+  wrapping speech tag (`<whisper>…</whisper>`) is not a cut: the prompt lets Hermes use xAI's speech tags,
+  `speakable()` must pass them through, and the notes and the kept phrases see the text without them (`untagged()`).
+  xAI sends speech many times faster than it is spoken, so
   the bridge paces it to the board and, when the user cuts in, tells the model how much was heard
-  (`conversation.item.truncate`). There is no echo filter here: xAI's voice detection hears the microphone as it is, so
-  the XVF3800's echo cancellation is all that keeps Keryx from interrupting itself. A live session that cannot start
-  falls back to the chained pipeline for that wake word. xAI keeps nothing between conversations: the bridge keeps the
+  (`conversation.item.truncate`). Nothing in the bridge filters Keryx's own voice out of the microphone: xAI's voice
+  detection hears it as it is, so the XVF3800's echo cancellation is all that keeps Keryx from interrupting itself
+  (the log only counts the interruptions that look like its echo). These were tuned by ear, with the thinking sound
+  and who gets a turn after a tool call: change them only with the speaker to listen to;
+- xAI keeps nothing between conversations: the bridge keeps the
   session's phrases (`Assistant.remember`, `~/.local/state/keryx/history.json`) and puts the earlier conversations into
   the model's prompt; the history is cleared when the Hermes session changes, so both forget together
   (`new_session` does it when the user asks, and deletes the conversation's items at xAI too);
-- the system prompt (`keryx_bridge/prompts/voice.md` unless `KERYX_SYSTEM_PROMPT[_PATH]`) ends with a "Device
-  status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
+- Hermes' system prompt (`keryx_bridge/prompts/live-agent.md` unless `KERYX_LIVE_AGENT_PROMPT_PATH`) ends with a
+  "Device status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
   `set_volume.sh` / `say.sh` / `mute.sh` / `music.sh` so Hermes on the same host can use them, what music plays,
   and the date and time (last, so that the rest stays the same between requests);
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
-  in front, from the audio of the utterance's non-echo words; a conversation's belief carries over short pauses. In
-  live mode the realtime model is told too, with the same tag as a line of the conversation: first from the wake
+  in front, from the audio of the utterance that led to it (by xAI's times for it in the microphone's stream); a
+  conversation's belief carries over short pauses. The
+  realtime model is told too, with the same tag as a line of the conversation: first from the wake
   phrase at the end of the wake clip, then whenever an utterance changes it. The
   speakers' names and profiles are biometric and personal: they live in untracked files only (`voiceid/speakers.json`,
   the bundle in `~/.local/share/keryx/voiceid`, its log of every utterance in `…/voiceid/log`), never in tracked
@@ -211,7 +230,7 @@ logging) behind three adapters — a microphone, a speaker and a board — so `s
   through `soloist ctl now --json` when the stream is its own, which also tells of a track paused there, and its
   queue through `soloist ctl queue <n> --json`: the next three tracks and their number go into `now_playing`, the
   whole of it is `Music.queue`, for the model's `get_queue`, `music.sh queue` and `GET /keryx/music-queue`; looked up
-  every 5 s while music plays): to the live model in its prompt and through its tool, to Hermes in "Device status",
+  every 5 s while music plays): to the voice model in its prompt and through its tool, to Hermes in "Device status",
   in `GET /keryx/status`. The same sources take orders (`Music.control`: the model's tools, `music.sh pause`,
   `POST /keryx/music-control`): Spotify's receiver over its local control (`soloist ctl pause|play [uri]|next|prev|
   shuffle|add-to-queue`, no Web API; the bridge asks it before and after, since `ctl` says nothing), an MPRIS player

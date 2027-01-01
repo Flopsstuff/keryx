@@ -1,4 +1,5 @@
-"""The voice bridge for the Keryx board on Wi-Fi: a WebSocket server running the voice pipeline (voice.py).
+"""The voice bridge for the Keryx board on Wi-Fi: a WebSocket server around the Assistant (voice.py), whose
+conversations are held by xAI's realtime voice model (live.py).
 
 The board connects to ws://<host>:8765/keryx and keeps the connection (protocol v1, agreed with the firmware):
 
@@ -64,8 +65,8 @@ id is given).
 
 With KERYX_NTFY_URL set the bridge also says the messages of an ntfy topic (announce.py).
 
-The bridge checks the token against the KERYX_BRIDGE_TOKEN setting. Everything else (Hermes, xAI, the options)
-lives in voice.py.
+The bridge checks the token against the KERYX_BRIDGE_TOKEN setting. The Assistant, Hermes and the options are in
+voice.py, the conversation in live.py.
 """
 
 import asyncio
@@ -91,13 +92,13 @@ from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, 
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
 
-KEEP_S = 120  # seconds of the board's microphone kept for STT
+KEEP_S = 120  # seconds of the board's microphone kept: a conversation's stream to xAI, voice ID, the wake check
 REPO = PACKAGE.parents[1]
 INSTALLED = pathlib.Path(sys.argv[0]).name == "keryx-bridge"  # run as the command, not from source
 # where the bridge lives, so that Hermes, on the same machine, can look into it or change it when asked
 BRIDGE_LINES = [
     f"bridge code: {REPO} (git checkout of the Keryx repository: the bridge is bridge/keryx_bridge, this prompt "
-    "bridge/keryx_bridge/prompts/voice.md, the board's firmware firmware/)",
+    "bridge/keryx_bridge/prompts/live-agent.md, the board's firmware firmware/)",
     f"bridge config: {CONFIG} (holds API keys: never print or send them)" if CONFIG else "bridge config: none",
 ] + ([
     "bridge service: systemd user unit keryx-bridge; logs: journalctl --user -u keryx-bridge; after changing the "
@@ -119,7 +120,7 @@ BRIDGE_LINES = [
     "the same scale as the volume above, and --volume -20 / +10 that far from it, without changing it: use a low "
     "one at night or when asked to be quiet)",
 ] if INSTALLED else [])
-# and the music, where the bridge has any (music.py): the same orders the live voice model gives with its own tools
+# and the music, where the bridge has any (music.py): the same orders the voice model gives with its own tools
 MUSIC_LINES = [
     "music control: this speaker is the Spotify Connect device named Keryx. Play, pause, skip and queue with your "
     "Spotify tools (search, then play), always on that device, so that the music comes out of this speaker. "
@@ -165,7 +166,7 @@ class BoardMic:
 
 
 class Link:
-    """The board's current WebSocket, if it is connected; voice.py's board for the sound commands."""
+    """The board's current WebSocket, if it is connected; a conversation's board, for its sounds and the rest."""
 
     def __init__(self):
         self.ws = None
@@ -179,7 +180,7 @@ class Link:
         self.mute_changed = asyncio.Event()
         self.console_waiting = {}  # id -> future of the board's output
         self.console_id = 0
-        # what the bridge can do besides: the live voice model's own controls (live.py), set by the Bridge
+        # what the bridge can do besides: the voice model's own controls (live.py), set by the Bridge
         self.mute_for = None  # async (value, seconds or None) -> the state the board reports
         self.label_wake = None  # async (label) -> the wake it labelled, or None
         self.now_playing = None  # async () -> what music plays, as far as it is known (music.py)
@@ -203,7 +204,7 @@ class Link:
             log("board ← listen_stop", conversation)
 
     def status(self):
-        """Lines for the "Device status" section of the voice prompt: the board's state and where the bridge lives."""
+        """Lines for the "Device status" section of Hermes' prompt: the board's state and where the bridge lives."""
         lines = []
         if self.ws is None:
             lines.append("board: not connected")
@@ -289,12 +290,6 @@ class BoardSpeaker:
         self.starved = []  # seconds the board had nothing to play in the middle of an answer
         self.played = asyncio.Event()
         self.played.set()
-
-    def sounded(self, start, end, before, after):
-        for s, e in list(self.sounding):
-            if s - before <= end and (e is None or start <= e + after):
-                return True
-        return False
 
     async def feed(self, pcm):
         if self.started is None:
@@ -597,12 +592,12 @@ class Bridge:
         return None
 
     async def voice_wake(self, pcm, received, target, following):
-        """Gives the wake clip to the conversation its wake started, when that one wants it (live mode: voice ID of
-        the wake phrase). The clip can be here before the wake message: its conversation gets a second to start."""
+        """Gives the wake clip to the conversation its wake started, for voice ID of the wake phrase. The clip can
+        be here before the wake message: its conversation gets a second to start."""
         for _ in range(50):
             conv = self.wake_conversation(received, target, following)
             if conv is not None:
-                if hasattr(conv, "hear_wake") and conv.state != "over":
+                if conv.state != "over":
                     conv.hear_wake(pcm)
                 return
             await asyncio.sleep(0.02)
@@ -610,8 +605,8 @@ class Bridge:
     async def check_wake(self, pcm, wake_id, received, target, following):
         """The second opinion (wakecheck.py): xAI transcribes the clip twice, as it is and with the microphone's
         moment after it, where the end of "Keryx" is. With the wake phrase in neither, the conversation this wake
-        started (target, or else the one numbered `following` if it began within 3 s of the clip) ends as on a stop
-        phrase. Never another one, and any failure leaves the conversation alone."""
+        started (target, or else the one numbered `following` if it began within 3 s of the clip) ends at once, as
+        on the end command. Never another one, and any failure leaves the conversation alone."""
         t0 = time.monotonic()
         alone = asyncio.create_task(self.wake_transcript(pcm))
         tail = await self.wake_tail(received)
@@ -738,7 +733,7 @@ class Bridge:
         try:
             seconds = await asyncio.wait_for(self.say(text, volume), 180)
         except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError) as e:
-            log(f"say: failed: {e!r}")
+            log(f"say: failed: {type(e).__name__}: {e}")  # not its repr: a refused handshake's has the API key
             return web.json_response({"error": f"could not say it: {e}"}, status=502)
         return web.json_response({"said_s": round(seconds, 1)})
 
@@ -867,7 +862,7 @@ def add_server_arguments(parser):
     parser.add_argument("--wake-check-timeout", type=float, default=2.0,
                         help="seconds the wake check waits for xAI; later, the wake stands (default 2)")
     parser.add_argument("--tts-rate", type=int, default=24000, choices=[16000, 24000],
-                        help="sample rate of the answer sent to the board (default 24000, xAI's own)")
+                        help="sample rate of the speech sent to the board (default 24000, xAI's own)")
 
 
 async def serve(args):
@@ -894,8 +889,7 @@ async def serve(args):
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
         log(f"ready: ws://{args.host}:{args.port}{args.path}, waiting for the board. Ctrl-C stops.")
-        if args.live:
-            servers.refresh(session)  # so that the log tells at once which of them answer
+        servers.refresh(session)  # so that the log tells at once which of them answer
         announcer = asyncio.create_task(Announcer(bridge, session).run())
         music = asyncio.create_task(bridge.music.run())
         try:

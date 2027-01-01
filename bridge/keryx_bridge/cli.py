@@ -1,7 +1,10 @@
 """keryx-bridge: run the voice bridge, check its settings, or talk to a running one.
 
   keryx-bridge run [options]     the bridge itself (what the systemd service runs)
-  keryx-bridge check             settings, the system prompt, voice ID, Hermes and xAI, without a board
+  keryx-bridge check             settings, the prompts, voice ID, Hermes and xAI (a client secret for a
+                                 conversation, by which credential; text-to-speech), without a board
+  keryx-bridge xai login|status|logout|secret   the bridge's own sign-in to the xAI subscription, which the
+                                 conversations then run on; `secret` mints a client secret and says how
   keryx-bridge pair [options]    give the board on USB the Wi-Fi, this bridge's address and its token
   keryx-bridge status            what a running bridge on this machine knows about the board
   keryx-bridge volume 60|+10|-10 set the board's volume through a running bridge
@@ -19,8 +22,10 @@
   keryx-bridge music play|queue URI   play a Spotify URI on the speaker, or add a track to the queue
   keryx-bridge music now         what plays, as far as it is known: the track, the position, paused, muted
   keryx-bridge music queue       and every track queued after it (Spotify on the speaker)
-  keryx-bridge services [--refresh]   live mode: the services the voice model is told Hermes has (its MCP
-                                 servers), from the bridge's file of them; --refresh asks every server anew
+  keryx-bridge services [--refresh]   the services the voice model is told Hermes has (its MCP servers),
+                                 from the bridge's file of them; --refresh asks every server anew
+  keryx-bridge spotify login|status|logout|search|playlists|saved|items   the bridge's read-only use of
+                                 Spotify's Web API: the sign-in for the user's library, and what it answers
   keryx-bridge wakes [N]         the latest N (10) wakes in the wake log: id, time, score, label
   keryx-bridge wake-label false|true|none [ID]   label a wake in the wake log, the latest without an ID
 """
@@ -36,11 +41,12 @@ import time
 
 import aiohttp
 
-from . import __version__
+from . import __version__, spotify_web, xai
 from .announce import settings as ntfy_settings
 from .mcp import config_path, servers
 from .server import add_server_arguments, serve
-from .voice import CONFIG, add_arguments, duration, env, finish_arguments, system_prompt
+from .voice import CONFIG, PACKAGE, add_arguments, duration, env, finish_arguments
+from .voice import config_path as setting_path
 from .voiceid import VoiceID
 
 
@@ -57,10 +63,10 @@ def run(argv):
 
 async def live_services(argv):
     """What the voice model's prompt says of Hermes' services; collects them first when that is due or asked for."""
-    from .live import services  # live mode's own module
+    from .live import services
 
     parser = argparse.ArgumentParser(prog="keryx-bridge services",
-                                     description="The services live mode's voice model is told Hermes has.")
+                                     description="The services the voice model is told Hermes has.")
     add_arguments(parser, "recordings/bridge")
     parser.add_argument("--refresh", action="store_true", help="ask every MCP server that is on anew")
     args = finish_arguments(parser.parse_args(argv))
@@ -94,11 +100,13 @@ async def check_services():
             report(bool(env(name)), name, "set")
         except SystemExit:
             report(False, name, "missing")
-    try:
-        prompt, source = system_prompt(None)
-        report(True, "system prompt", f"{source}, {len(prompt)} chars")
-    except SystemExit as e:
-        report(False, "system prompt", str(e))
+    for what, setting, bundled in (("the voice model's prompt", "KERYX_LIVE_PROMPT_PATH", "live.md"),
+                                   ("Hermes' prompt", "KERYX_LIVE_AGENT_PROMPT_PATH", "live-agent.md")):
+        path = setting_path(env(setting, str(PACKAGE / "prompts" / bundled)))
+        try:
+            report(True, what, f"{path}, {len(path.read_text().strip())} chars")
+        except (OSError, ValueError) as e:
+            report(False, what, f"{setting}: {e}")
     folder = pathlib.Path(env("KERYX_VOICEID", "~/.local/share/keryx/voiceid")).expanduser()
     if why := VoiceID.available(folder):
         print(f"  --   voice ID off: {why} (voiceid/README.md)")
@@ -122,6 +130,17 @@ async def check_services():
                 report(resp.status == 200, "Hermes", detail)
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             report(False, "Hermes", f"{hermes}: {e!r}")
+        # the conversation's session: whether the bridge is signed in, and a real client secret, as a wake asks
+        signed = xai.status()
+        print("  --   xAI subscription: " + ("signed in" if signed["signed_in"] else xai.gone(xai.load()))
+              + f"; the order is {', then '.join(xai.NAMES[by] for by in signed['auth'])} (KERYX_XAI_AUTH)")
+        try:
+            t0 = time.monotonic()
+            secret = await xai.client_secret(session)
+            report(True, "xAI client secret for a conversation",
+                   f"by {secret['how']}, in {(time.monotonic() - t0) * 1000:.0f} ms, model {secret['model']}")
+        except xai.XaiError as e:
+            report(False, "xAI client secret for a conversation", f"{e.reason}: {e}")
         try:
             t0 = time.monotonic()
             url = f"wss://api.x.ai/v1/tts?language=ru&voice={env('XAI_VOICE', 'eve')}&codec=pcm&sample_rate=24000"
@@ -134,7 +153,7 @@ async def check_services():
                        f"voice {env('XAI_VOICE', 'eve')}, first audio in {(time.monotonic() - t0) * 1000:.0f} ms"
                        if good else str(event)[:200])
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            report(False, "xAI text-to-speech", repr(e))
+            report(False, "xAI text-to-speech", f"{type(e).__name__}: {e}")  # not its repr: that has the key
         await servers.refresh(session)
         if not servers.servers:
             print(f"  --   no MCP servers for the voice model: {config_path()}")
@@ -282,6 +301,10 @@ def main():
         pair(rest)
     elif command == "check":
         sys.exit(0 if asyncio.run(check_services()) else 1)
+    elif command == "xai":
+        sys.exit(xai.main(rest))
+    elif command == "spotify":
+        sys.exit(spotify_web.main(rest))
     elif command == "services":
         asyncio.run(live_services(rest))
     elif command == "status":

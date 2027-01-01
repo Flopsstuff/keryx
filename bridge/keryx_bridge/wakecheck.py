@@ -26,7 +26,7 @@ from .voice import KERYX, LATIN, words
 URL = "https://api.x.ai/v1/stt"
 DEFAULT_KEYTERMS = "Hey Keryx,Хэй Керикс,Керикс,Keryx"
 TAIL = 0.3  # s after the wake word fired that are heard with its clip: the end of "Keryx"
-HEY = {"hey", "hej", "хей", "хэй", "эй"}  # narrower than voice.GREETINGS: only what the wake phrase starts with
+HEY = {"hey", "hej", "хей", "хэй", "эй"}  # only what the wake phrase starts with, no other greeting
 
 
 def says_keryx(text):

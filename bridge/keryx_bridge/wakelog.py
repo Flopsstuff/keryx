@@ -1,7 +1,7 @@
 """Every wake word the board detected, as the audio the wake word itself heard: material for training it.
 
 At every detection the board POSTs the last 3 s of the wake word's input (the ASR beam, R, 16 kHz PCM16, the same
-audio the model fired on; speech-to-text may hear L instead) to /keryx/wake-clip (server.py). Each is kept as
+audio the model fired on; the conversation may hear L instead) to /keryx/wake-clip (server.py). Each is kept as
 
   <folder>/<YYYY-MM-DD>/<HHMMSS-mmm>.wav    16 kHz mono PCM16, ending where the wake word fired
   <folder>/<YYYY-MM-DD>/<HHMMSS-mmm>.json   {"time", "score", "label"}, and with the wake check (wakecheck.py)

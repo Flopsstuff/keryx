@@ -1,6 +1,6 @@
 # The Keryx voice bridge as a systemd user service; install.sh fills in the paths.
 [Unit]
-Description=Keryx voice bridge (board over WebSocket, xAI speech, Hermes)
+Description=Keryx voice bridge (board over WebSocket, xAI voice model, Hermes)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0

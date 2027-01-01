@@ -1,11 +1,11 @@
-"""Live mode (--live): the conversation is held by xAI's realtime voice model, full duplex.
+"""The conversation: held by xAI's realtime voice model, full duplex.
 
-Instead of speech-to-text → Hermes → text-to-speech, one WebSocket to xAI's Voice Agent API
-(wss://api.x.ai/v1/realtime) carries the board's microphone up and the model's speech down for the whole
-conversation: the model hears the room while it talks, decides itself when the user has finished or interrupts, and
-answers small talk and general questions in its own voice. Work it cannot do it hands to Hermes with three tools:
-`ask_hermes` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, as in the
-chained pipeline), `steer_hermes` changes the task under way (that request is dropped and a new one carries the
+One WebSocket to xAI's Voice Agent API (wss://api.x.ai/v1/realtime) carries the board's microphone up and the
+model's speech down for the whole conversation: the model hears the room while it talks, decides itself when the
+user has finished or interrupts, and answers small talk and general questions in its own voice. Work it cannot do it
+hands to Hermes with three tools:
+`ask_hermes` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, voice.py's
+`hermes_stream`), `steer_hermes` changes the task under way (that request is dropped and a new one carries the
 change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
@@ -16,17 +16,17 @@ it (music_control), playing a Spotify URI on the speaker (play_music) and muting
 the bridge's config (mcp.py), through the bridge.
 Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
-The session runs on the xAI subscription Hermes is signed in with (`hermes auth add xai-oauth`), not on an API key:
-for every conversation Hermes' own code mints a short-lived client secret (`GRANT`, run by Hermes' Python under the
-profile the bridge talks to), so Hermes stays the only one that refreshes the sign-in.
+The session is opened with a short-lived client secret that the bridge mints itself for every conversation (xai.py):
+on the xAI subscription it is signed in to, else on the API key. Nothing of Hermes' installation is used for it.
 
-A LiveConversation takes the place of voice.py's Conversation for the same Assistant, microphone, speaker and
-board, and ends the same ways: silence, a stop phrase, the end command, the stop button, a false wake; the model can
-also end it itself after a goodbye (`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
+A LiveConversation is made by the Assistant (voice.py) for every wake word, around its microphone, speaker and
+board, and ends on silence, the end command, the stop button or a false wake; the model can also end it itself after
+a goodbye (`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
 that led to them, and the model is told who is speaking with the same tag as a line of the conversation: first from
 the wake phrase in the board's wake clip, so that it knows before the first utterance is over, then whenever an
-utterance changes it. When the live session cannot start (no sign-in, the subscription's limit, xAI away) the wake word
-gets the chained pipeline instead.
+utterance changes it. When the session cannot start (no sign-in and no key, the limit, xAI away, settings it did not
+take) there is no voice to say so: the reason goes to the log, the board plays its "end" sound, and the conversation
+is over.
 
 What the log shows: every time xAI's voice detection heard speech, whether Keryx was talking at
 that moment, the microphone level, and how much of the transcript is words Keryx itself had said: speech "over
@@ -43,14 +43,17 @@ import pathlib
 import re
 import time
 import traceback
+import wave
 
 import aiohttp
 import numpy as np
 
+from . import xai
 from .mcp import servers
-from .voice import (SENTENCE_END, STT_RATE, Conversation, Exchange, apply_gain, dbfs, log, similar, speakable,
-                    state_file, tags_closed, untagged, words)
+from .voice import (SENTENCE_END, STT_RATE, Exchange, apply_gain, dbfs, log, similar, speakable, state_file,
+                    tags_closed, untagged, words)
 from .voiceid import PAD as VOICE_PAD
+from .xai import XaiError
 
 UP_CHUNKS = 5  # of the microphone's 20 ms chunks per message to xAI: 100 ms, as xAI asks
 PIECE = 0.1  # s of the answer per message to the board
@@ -58,8 +61,10 @@ LEAD = 0.6  # s of the answer kept ahead on the board: xAI sends speech many tim
 ANSWER_WAIT = 1.5  # s after the user stops that the model's own answer goes first, before anything we want said
 ASKED_WAIT = 2.5  # s a response we asked for may stay unacknowledged before we stop waiting for it
 MIC_STALL = 2.0  # s without microphone frames: the board has stopped streaming
+SECRET_WAIT = 15.0  # s for the client secret, over every credential and try: a dead network must not hold a wake
+CONNECT_WAIT = 10.0  # s xAI has to open the session's socket
 MCP_WAIT = 1.0  # s the MCP servers get beyond the client secret, which they are asked alongside of
-SETUP_WAIT = 5.0  # s xAI has to take the session's settings before the wake word gets the chained pipeline
+SETUP_WAIT = 5.0  # s xAI has to take the session's settings
 WAKE_VOICE = 1.0  # s of the wake clip's end that voice ID hears: the wake phrase without the room before it
 VOICE_NEWS = 0.15  # the model hears of the same speaker again when voice ID's confidence moved by this much
 SERVICES_WAIT = 90  # s Hermes' CLI gets for one answer: its MCP servers, or the tools of one of them
@@ -75,17 +80,7 @@ HISTORY_CHARS = 6000  # how much of the session's earlier conversations goes int
 # bracketed lines come from the bridge
 CHANGED = "[The user changed the request you were working on: this is the request as changed]"
 
-# run by Hermes' Python: a client secret on the subscription sign-in only, never on Hermes' xAI API key
-GRANT = """
-import json
-from speech.voice import grok_live
-from speech.voice.live_policy import voice_section
-voice = dict(voice_section())
-voice["grok_live"] = {**(voice.get("grok_live") or {}), "auth": "subscription"}
-grant = grok_live.create_grok_session(voice, None)
-print(json.dumps({"token": grant["token"], "url": grant["url"], "voice": grant["voice"]}))
-"""
-
+MINTING = set()  # client secrets being asked for, so that one a conversation stopped waiting for is not collected
 
 
 def function(name, description, **arguments):
@@ -175,7 +170,7 @@ def web_search(args):
 
 
 def hermes_home(args):
-    """The Hermes home the client secret is minted under: --live-hermes-home, else the profile in the Hermes URL
+    """The Hermes home whose services the model is told of: --live-hermes-home, else the profile in the Hermes URL
     (…/p/<profile>/v1 → ~/.hermes/profiles/<profile>), else ~/.hermes."""
     if args.live_hermes_home:
         return pathlib.Path(args.live_hermes_home).expanduser()
@@ -186,25 +181,23 @@ def hermes_home(args):
     return root
 
 
-async def grant(args):
-    """{"token", "url", "voice"} for one realtime session, from Hermes' xAI subscription sign-in."""
-    hermes = pathlib.Path(args.live_hermes).expanduser()
-    python = hermes / "venv" / "bin" / "python"
-    if not python.is_file():
-        raise RuntimeError(f"live mode needs Hermes: no {python} (--live-hermes)")
-    proc = await asyncio.create_subprocess_exec(
-        str(python), "-c", GRANT, cwd=str(hermes), env={**os.environ, "HERMES_HOME": str(hermes_home(args))},
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), 30)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise RuntimeError("Hermes did not mint a client secret within 30 s") from None
-    lines = out.decode(errors="replace").strip().splitlines()
-    if proc.returncode != 0 or not lines:
-        why = (err.decode(errors="replace").strip().splitlines() or ["no output"])[-1]
-        raise RuntimeError(f"Hermes minted no client secret: {why[:300]}")
-    return json.loads(lines[-1])
+def failure(error):
+    """(kind, words) of what kept a session from starting: the kind is one of xai.py's reasons, or `failed` for
+    anything else, and the words are for the log. Never an exception's repr: that of a refused handshake has the
+    request's headers, and the client secret is one of them."""
+    if isinstance(error, XaiError):
+        return error.reason, str(error)
+    if isinstance(error, aiohttp.WSServerHandshakeError):
+        kind = "limit" if error.status == 429 else "refused" if error.status in (401, 403) else \
+            "unreachable" if error.status >= 500 else "failed"
+        return kind, f"xAI did not open the session: HTTP {error.status} {error.message}"
+    if isinstance(error, asyncio.TimeoutError):
+        return "unreachable", f"xAI did not open the session within {CONNECT_WAIT:g} s"
+    if isinstance(error, (aiohttp.ClientError, ConnectionError)):
+        return "unreachable", f"xAI did not open the session: {type(error).__name__}: {error}"
+    if isinstance(error, RuntimeError):
+        return "failed", str(error)
+    return "failed", f"{type(error).__name__}: {error}"
 
 
 DESCRIBE = """You are asked by the voice bridge of the home speaker, not by a person: nothing you answer is said aloud.
@@ -430,12 +423,27 @@ class Services:
 services = Services()
 
 
-class LiveConversation(Conversation):
+class LiveConversation:
     """From a wake word until nobody has spoken for --follow-up seconds, held by xAI's realtime voice model."""
 
     def __init__(self, app, number, start, frame):
-        super().__init__(app, number, start, frame)
+        self.app = app
+        self.args = app.args
+        self.mic = app.mic
         self.speaker = app.speaker
+        self.number = number
+        self.start = start  # log lines inside the conversation count milliseconds from here
+        self.began = round(time.time())  # the same moment on the wall clock: what its phrases are kept under
+        self.frame = frame  # microphone frame of the wake word
+        self.state = "listening"  # then "speaking", "thinking" and back, and "over" at the end
+        self.sent = []  # 16 kHz chunks that went to xAI, for --save
+        self.said = set()  # every word Keryx has said in this conversation, for telling its echo apart
+        self.cursor0 = frame  # microphone frame where the stream to xAI (its second 0) begins
+        self.user_talking = False
+        self.voice = app.voiceid.tracker() if app.voiceid else None  # who is talking, over the conversation
+        self.ending = None  # why the conversation is to end now, on purpose: listen() returns on it
+        self.end_after_answer = None  # why it is to end once the answer in progress has been played
+        self.failed = None  # the kind of failure, when no session with xAI started
         self.ws = None
         self.response = None  # the response in progress: its id, or "asked" until the server has named ours
         self.asked_at = 0.0
@@ -459,7 +467,6 @@ class LiveConversation(Conversation):
         self.heard = None  # the voice ID task of the user's latest utterance, or of the wake phrase before any
         self.told = None  # (name, confidence) of the voice tag the model was told last
         self.untold = None  # a voice tag that came before the session was up
-        self.chained = None  # the chained conversation that took over when the live session could not start
         self.mute_after = None  # seconds to mute the microphone for (0: until unmuted), once the goodbye is said
         self.agent_prompt = pathlib.Path(self.args.live_agent_prompt).expanduser().read_text().strip()
         self.answer_due = 0.0  # until then the model's own answer to the user goes first
@@ -505,7 +512,6 @@ class LiveConversation(Conversation):
     # ------------------------------------------------------------ events from outside
 
     def on_wake(self, score):
-        self.last_wake = time.monotonic()
         self.quiet_since = None
         if self.speaking and self.args.barge_in:
             log(f"wake word (score {score}) over Keryx: stopping the answer", self)
@@ -567,29 +573,30 @@ class LiveConversation(Conversation):
 
     async def run(self, score):
         print(flush=True)
-        log(f"=== conversation {self.number} (live): wake (score {score}), mic {self.mic.level():.0f} dBFS "
+        log(f"=== conversation {self.number}: wake (score {score}), mic {self.mic.level():.0f} dBFS "
             "over the last second", self)
         try:
             t0 = time.monotonic()
             ws = None
             try:
                 asked = servers.refresh(self.app.session)
-                secret = await grant(self.args)
-                voice = self.args.live_voice or secret["voice"]
-                log(f"live: client secret from Hermes' xAI sign-in in {(time.monotonic() - t0) * 1000:.0f} ms", self)
+                secret = await self.secret()
+                voice = self.args.live_voice or self.args.voice
+                log(f"live: client secret by {secret['how']} in {(time.monotonic() - t0) * 1000:.0f} ms", self)
                 await asyncio.wait({asked}, timeout=MCP_WAIT)  # a slower one keeps what it said last
                 t0 = time.monotonic()
                 ws = await asyncio.wait_for(self.app.session.ws_connect(
                     secret["url"], protocols=[f"xai-client-secret.{secret['token']}"], heartbeat=None,
-                    max_msg_size=1 << 23), 10)
+                    max_msg_size=1 << 23), CONNECT_WAIT)
                 await ws.send_str(json.dumps(self.session_update(voice)))
                 # a socket is not a session yet: without the settings there is no persona and no tools
                 if why := await self.configured(ws, voice):
                     raise RuntimeError(why)
-            except (RuntimeError, ValueError, KeyError, OSError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+            except (XaiError, RuntimeError, ValueError, KeyError, OSError, aiohttp.ClientError,
+                    asyncio.TimeoutError) as e:
                 if ws is not None:
-                    await ws.close()
-                return await self.fall_back(score, e)
+                    self.spawn(ws.close())  # not waited for: a server that is not answering takes 10 s to close
+                return await self.cannot_start(e)
             except asyncio.CancelledError:  # the conversation was dropped while it was being set up
                 if ws is not None:
                     await ws.close()
@@ -620,8 +627,27 @@ class LiveConversation(Conversation):
             traceback.print_exc()
         finally:
             self.state = "over"
-            if self.chained is None:  # else the chained conversation that took over has ended everything itself
-                await self.close()
+            await self.close()
+
+    async def secret(self):
+        """The client secret this conversation's session is opened with (xai.py): on the subscription the bridge is
+        signed in to, else on the API key. Within SECRET_WAIT in all, or xAI counts as unreachable: a wake on a dead
+        network does not wait for every try of every credential. What was asked goes on without the conversation,
+        since a renewal of the sign-in under way has to be stored: xAI gives its new refresh token once."""
+        minting = asyncio.ensure_future(xai.client_secret(self.app.session))
+        MINTING.add(minting)
+        minting.add_done_callback(MINTING.discard)
+        minting.add_done_callback(lambda task: task.cancelled() or task.exception())  # seen, whoever still waits
+        if not (await asyncio.wait({minting}, timeout=SECRET_WAIT))[0]:
+            raise XaiError("unreachable", f"no client secret from xAI within {SECRET_WAIT:g} s")
+        return minting.result()
+
+    async def cannot_start(self, error):
+        """No session with xAI, so no voice to say so: the reason goes to the log, the board plays its "end" sound,
+        and the conversation is over. The next wake word tries anew."""
+        self.failed, why = failure(error)
+        log(f"live: no session with xAI ({self.failed}): {why}", self)
+        self.ending = f"no session with xAI ({self.failed})"  # close() plays the sound for an end on purpose
 
     async def configured(self, ws, voice):
         """Waits for xAI to take the session's settings (`session.updated`); None, or why it did not: an error, the
@@ -666,20 +692,33 @@ class LiveConversation(Conversation):
             log(f"microphone muted on request: the board says {muted}", self)
         self.save()
 
-    async def fall_back(self, score, why):
-        """No live session (no sign-in, the subscription's limit, xAI away): this wake word gets the chained
-        pipeline instead, from the same microphone frame, as the same conversation of the Assistant's."""
-        log(f"live: no session ({why!r}): this conversation runs through STT → Hermes → TTS instead", self)
-        self.chained = chained = Conversation(self.app, self.number, self.start, self.frame)
-        chained.task = self.task
-        chained.ending = self.ending
-        self.app.conversation = chained
-        await chained.run(score)
+    def save(self):
+        """--save: what went to xAI, as a WAV file."""
+        directory = self.args.save
+        if directory is None or not self.sent:
+            return
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(STT_RATE)
+            w.writeframes(b"".join(self.sent))
+        log(f"saved what went to xAI: {path}", self)
 
     def end(self, reason, after_answer=False):
-        if self.chained is not None:  # whoever still holds this conversation means the one that took over
-            return self.chained.end(reason, after_answer)
-        return super().end(reason, after_answer)
+        """Ends the conversation without waiting for silence: now, or once the answer in progress has been played
+        (an answer cut short by the user cancels that)."""
+        if after_answer and self.answering:
+            log(f"the conversation ends after this answer: {reason}", self)
+            self.end_after_answer = reason
+        else:
+            self.ending = reason
+
+    def keryx_said(self, text):
+        """Words Keryx says in this conversation, the model's, Hermes' or said on its own (server.py): a transcript
+        made of them is its echo (`echo_share`)."""
+        self.said.update(words(text))
 
     async def send_audio(self, ws, cursor):
         mic = self.mic
@@ -1051,9 +1090,7 @@ class LiveConversation(Conversation):
 
     def delegate(self, request, changed=False):
         self.asked += 1
-        exchange = Exchange(self.asked)
-        exchange.mark("speech_final")
-        self.request = asyncio.create_task(self.ask(request, exchange, changed))
+        self.request = asyncio.create_task(self.ask(request, Exchange(self.asked), changed))
 
     def drop_task(self, why):
         """Stops the request to Hermes, if one is running, and whatever of its answer was still to be said."""
@@ -1079,7 +1116,7 @@ class LiveConversation(Conversation):
         text = "\n".join(part for part in (self.context(), CHANGED if changed else "",
                                            f"{heard.text} {request}" if heard else request) if part)
         reply, spoken, t0 = "", "", time.monotonic()
-        stream = self.app.hermes_stream(text, exchange, self, thinking=False, system=self.agent_prompt)
+        stream = self.app.hermes_stream(text, exchange, self, self.agent_prompt)
         following = None  # the read of the next piece of the answer
         try:
             while True:
@@ -1251,18 +1288,9 @@ class LiveConversation(Conversation):
         if not text:
             return
         print(f"\n    you:   {text}\n", flush=True)
-        self.exchanges += 1
         self.app.touch()  # a phrase: the Hermes session's idle time counts from the last one
         self.turns.append(("User", text))
         self.heard = self.hear_voice(utterance, text, self.app.remember(self, "user", text)) or self.heard
-        phrases = self.app.stop_phrases
-        if phrases is not None and (phrase := phrases.match(text)):
-            log(f"the stop phrase «{phrase}»", self)
-            self.drop_task("the stop phrase")
-            self.cut()
-            self.post({"type": "response.cancel"})
-            self.note(f"[The user ended the conversation by saying «{text}»]")
-            self.end(f"stop phrase «{phrase}»")
 
     def on_response_created(self, event):
         self.relaying = self.response == "asked" and self.forcing
@@ -1364,6 +1392,10 @@ class LiveConversation(Conversation):
     # ------------------------------------------------------------ report
 
     def summary(self):
+        if self.failed:
+            log(f"=== conversation {self.number} over: no session with xAI ({self.failed}); say \"Hey Keryx\" to try "
+                "again", self)
+            return
         heard = list(self.utterances.values())
         over = [u for u in heard if u["over"]]
         echo = [u for u in over if not u["text"] or (u.get("echo") or 0) >= 0.6]

@@ -2,20 +2,21 @@
 
 The "user" is xAI text-to-speech. The "loudspeaker" only counts what it is given and answers `played` when it would
 have been heard, so interruptions, `play_stop` and what the bridge thinks was heard can be checked without a room.
-The board answers volume and mute messages the way the firmware does. Made for live mode (bridge/README.md, "Live
-mode"), where everything that matters happens between the bridge and xAI; the chained pipeline works with it too.
+The board answers volume and mute messages the way the firmware does. Everything that matters in a conversation
+happens between the bridge and xAI (bridge/README.md, "The conversation"), and this shows it from the board's side.
 
 Run it against a bridge on a spare port, next to the one the real board talks to, with the bridge's own Python:
 
-    cd bridge && XDG_STATE_HOME=/tmp/keryx-test .venv/bin/python -m keryx_bridge.cli run --live --port 8799 \
+    cd bridge && XDG_STATE_HOME=/tmp/keryx-test .venv/bin/python -m keryx_bridge.cli run --port 8799 \
         --no-wakes --no-wake-check --no-voiceid
     bridge/.venv/bin/python tools/fake_board.py ws://127.0.0.1:8799/keryx
 
-It takes XAI_API_KEY and KERYX_BRIDGE_TOKEN from the bridge's settings. The bridge under test still talks to the real
-Hermes unless it runs with --echo: Hermes may then use its tools on the real speaker, and gets a session of its own.
+It takes XAI_API_KEY and KERYX_BRIDGE_TOKEN from the bridge's settings. The bridge under test talks to the real
+Hermes, in a session of its own: Hermes may use its tools on the real speaker, so keep what is asked of it harmless.
 
-The script is three lines of the user's: at the wake word, after the first thing Keryx says, and once Keryx has been
-quiet for four seconds after its second. --say replaces them, in order.
+The script is three lines of the user's: at the wake word (the volume: the model's own tool), after the first thing
+Keryx says (a question it is told to hand to the agent), and once Keryx has been quiet for four seconds after its
+second (a goodbye). --say replaces them, in order.
 """
 
 import argparse
@@ -36,7 +37,7 @@ from keryx_bridge.voice import env  # noqa: E402
 MIC_RATE, PLAY_RATE = 16000, 24000
 SCRIPT = [  # (seconds after the event, the event, what the user says)
     (0.3, "wake", "Привет! Сделай, пожалуйста, потише."),
-    (1.5, "played1", "Какая завтра будет погода в Варшаве?"),
+    (1.5, "played1", "Спроси у агента, сколько будет два плюс два."),
     (0.0, "quiet", "Спасибо, это всё."),
 ]
 T0 = time.monotonic()
