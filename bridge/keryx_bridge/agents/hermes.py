@@ -350,6 +350,9 @@ class Hermes(Agent):
             async for raw in resp.content:
                 line = raw.decode(errors="replace").strip()
                 if line.startswith("data:") and line[5:].strip().startswith("{"):
-                    choices = json.loads(line[5:]).get("choices") or [{}]
+                    chunk = json.loads(line[5:])
+                    if "error" in chunk:  # as in ask(): half an answer is not the answer
+                        raise RuntimeError(f"Hermes stream error: {str(chunk['error'])[:200]}")
+                    choices = chunk.get("choices") or [{}]
                     answer += (choices[0].get("delta") or {}).get("content") or ""
         return answer
