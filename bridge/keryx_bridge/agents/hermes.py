@@ -179,6 +179,7 @@ class Hermes(Agent):
     async def ask(self, text, session, notes=(), status=(), exchange=None, conversation=None, moved=None):
         conv, exchange = conversation, exchange or Exchange(0)
         if self.model is None and (why := await self.reach()):  # not reached yet: this request was the next try
+            self.gone(why)  # watch() may have reached it a moment before this try failed: it is to ask again
             raise RuntimeError(why)
         system = self.prompt() + "\n" + "\n".join(status)  # the prompt ends with its "Device status" section
         # only the new request: Hermes takes the history from the session
