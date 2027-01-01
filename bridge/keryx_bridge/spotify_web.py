@@ -278,8 +278,8 @@ async def get(http, path, params, user):
         as_user = True
         try:
             token = await user_token(http, rejected)
-        except SpotifyError:
-            if user:
+        except SpotifyError as e:
+            if user or e.status == 429:  # told to wait: the app's token is no way round that
                 raise
             as_user, token = False, await app_token(http, rejected)
         try:
