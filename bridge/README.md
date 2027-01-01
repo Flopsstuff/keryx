@@ -734,17 +734,17 @@ alone did not; they are kept, and have not been counted again with the speaker's
 
 ## Spotify
 
-Spotify on the speaker is three pieces on the bridge's machine, none of them part of the bridge and none installed
-by `install.sh`; what follows is how it was set up on a Raspberry Pi 5 (Debian 13, no root needed):
+Spotify on the speaker is the music provider `spotify` with two things beside the bridge, on its machine; neither is
+installed by `install.sh`, and what follows is how it was set up on a Raspberry Pi 5 (Debian 13, no root needed):
 
 | Piece | What it is | What it does here |
 |---|---|---|
-| the receiver | [Soloist](https://github.com/spotify/soloist), Spotify's own headless Connect client (a closed binary; Linux aarch64) | appears in Spotify as the device "Keryx" and plays into the PipeWire sink `keryx`, so into the [music](#music) channel; the bridge works it over its local control (`soloist ctl …`) |
-| the search | [`mcp-server-spotify`](https://github.com/llyfn/spotify-mcp), a third-party MCP server over Spotify's Web API, on `127.0.0.1` | gives the voice model `search` and the user's playlists and saved tracks ([MCP servers](#mcp-servers-for-the-voice-model)) |
-| a developer app | made by the account's owner in Spotify's developer dashboard | the Client ID and Secret the MCP server logs in with |
+| the receiver | [Soloist](https://github.com/spotify/soloist), Spotify's own headless Connect client (a closed binary; Linux aarch64) | appears in Spotify as the device "Keryx" and plays into the PipeWire sink `keryx`, so into the [music](#music) channel; the bridge works it over its local control (`soloist ctl …`): play, pause, next, previous, seek, shuffle, repeat, the queue |
+| a developer app | made by the account's owner in Spotify's developer dashboard | the Client ID and Secret with which the bridge's own client (`keryx_bridge/spotify_web.py`) asks Spotify's Web API, read-only: search, the user's playlists, a playlist's tracks, the saved tracks |
 
-So "включи …" is the model's `spotify__search` (Web API, through the MCP server), then its own `play_music` with the
-URI (the receiver, locally); pause, next and the rest never leave the machine.
+So "включи …" is the model's `search_music` (the Web API, from the bridge itself), then its `play_music` with the id
+found (the receiver, locally); pause, next and the rest never leave the machine. Nothing is ever ordered through the
+Web API, so nothing can start on another device of the account.
 
 **Setting it up**
 
@@ -758,114 +758,78 @@ URI (the receiver, locally); pause, next and the rest never leave the machine.
    them), and install [`spotify/keryx-soloist.service`](spotify/keryx-soloist.service) as a systemd user unit.
    Then, once, pick the device "Keryx" in the Spotify app on a phone in the same network: the receiver keeps that
    session in `~/.local/share/soloist` and logs in by itself from then on.
-3. The MCP server: `python3 -m venv ~/.local/share/spotify-mcp/venv`, then install `mcp-server-spotify` into it,
-   pinned to a version whose code you have read (0.5.0 here: it talks only to `accounts.spotify.com` and
-   `api.spotify.com` and keeps its tokens in `~/.spotify-mcp/`). Its settings go to `~/.config/keryx/spotify.env`
-   (mode 600): `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI` (the one above),
-   `SPOTIFY_MCP_TRANSPORT=streamable-http`, `SPOTIFY_MCP_HOST=127.0.0.1`, `SPOTIFY_MCP_PORT=8767` and
-   `SPOTIFY_MCP_AUTH_TOKEN`, a long random string of your own (32 characters or more). Log in once with
-   `mcp-server-spotify auth` (with those settings in its environment): it prints Spotify's login address and waits
-   for the answer on its own port 8888, so from another computer open the address in a browser there with
-   `ssh -L 8888:127.0.0.1:8888 <the bridge's machine>` running. Install
-   [`spotify/keryx-spotify-mcp.service`](spotify/keryx-spotify-mcp.service).
-4. The bridge: the same `SPOTIFY_MCP_AUTH_TOKEN` into `bridge.env` (the bridge reads it when it starts), and the
-   server into [the settings file](#the-settings-file), `~/.config/keryx/keryx.toml`, beside the others:
+3. The bridge's own client: the app's keys into `~/.config/keryx/bridge.env`, and a restart of the bridge, which
+   reads them when it starts:
 
-```toml
-[mcp.spotify]
-url = "http://127.0.0.1:8767/mcp"
-token_env = "SPOTIFY_MCP_AUTH_TOKEN"
-tools = ["search", "get_my_playlists", "get_saved_tracks"]
-hint = """\
-    Spotify, the household's music: here you find it, and your own tools play it. search answers with IDs; a URI \
-    is spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or spotify:playlist:<ID>. To play what you \
-    found call your own play_music with the URI, in the same turn. Pause, resume, next, previous and shuffle are \
-    your own music_control, what plays is now_playing, how loud it is your volume tool."""
-```
-
-   The server has some fifty tools; the model gets these three, because playing, pausing and skipping are its own
-   tools, quicker and without a device to choose. `keryx-bridge check` should then say `ok MCP spotify`.
-5. Hermes, so that the agent can put music on too (as part of a task the voice model hands over: "something
-   calm for the evening", music at a set time), and in any other channel that reaches the profile: a chat with it
-   has no bridge in between. The same MCP server goes into the profile the speaker talks
-   to, with `SPOTIFY_MCP_AUTH_TOKEN` in that profile's `.env` and, in its `config.yaml`, the tools that find and
-   play (not Spotify's volume, which stays at 100, and nothing that writes to the library):
-
-   ```yaml
-   mcp_servers:
-     spotify:
-       url: http://127.0.0.1:8767/mcp
-       headers:
-         Authorization: Bearer ${SPOTIFY_MCP_AUTH_TOKEN}
-       enabled: true
-       tools:
-         include: [search, play, pause, next_track, previous_track, add_to_queue, get_queue,
-                   get_playback_state, get_currently_playing, get_devices, transfer_playback,
-                   get_my_playlists, get_saved_tracks, get_playlist_items, seek, toggle_shuffle, set_repeat]
-   tools:
-     tool_search:
-       enabled: off          # the MCP tools as functions of their own, not behind tool_search / tool_call
-   skills:
-     disabled: [spotify]     # Hermes' bundled skill is about its own Spotify plugin, which is not here
+   ```bash
+   SPOTIFY_CLIENT_ID=…
+   SPOTIFY_CLIENT_SECRET=…
+   SPOTIFY_REDIRECT_URI=http://127.0.0.1:8888/callback     # the app's Redirect URI, character for character
    ```
 
-   Hermes' gateway takes all of this with the next request, without a restart. Three things made the agent play
-   reliably in a plain chat (gpt-6.2-sol; counted over fresh sessions, each a single request such as "включи Get
-   Lucky"), and each of them alone did not:
+   Search works from then on, with the app's keys alone: `keryx-bridge spotify status` says whether Spotify takes
+   them, `keryx-bridge spotify search get lucky` tries it.
+4. The sign-in, for the user's playlists and saved tracks: `keryx-bridge spotify login` on the bridge's machine. It
+   prints an address to open in a browser, where the account's owner signs in and lets the app read the library
+   (read scopes only), and then waits for Spotify's redirect to `SPOTIFY_REDIRECT_URI`:
+   - a browser on the same machine, or with that port forwarded (`ssh -L 8888:127.0.0.1:8888 <the bridge's
+     machine>`): the sign-in finishes by itself;
+   - a machine reached over ssh, a browser elsewhere: the browser cannot open that page and shows the address it was
+     sent to, with the code in it. Copy the address from its address bar, paste it into the terminal where `login`
+     waits, and press Enter.
 
-   - The rule where it is always in context: a short section in the profile's `SOUL.md`, as steps and nothing
-     else: `mcp__spotify__search`, then `mcp__spotify__play` with the `device_id` of the Connect device named Keryx
-     (without it Spotify plays on whatever device is active, perhaps a phone), a list of given URIs as one `uris`,
-     which tool pauses, skips, queues and tells what plays, and that the library tools are only for "my playlist"
-     and "my saved tracks". Written as an explanation (the subscription, what may be played, what not to answer)
-     the same content made the model decline more often, with "I cannot start it from Spotify's catalogue, send
-     me the audio file": 1 of 5 played, against 12 of 12 with the bare steps.
-   - No `spotify` skill. Hermes ships one that describes `spotify_playback` and the like, tools of its own Spotify
-     plugin; the agent opens it on every music request, and whatever its text (also rewritten for the MCP tools)
-     the answer after reading it was often the refusal: 9 of 15 played with the skill, 12 of 12 without.
-   - The tools as functions (`tool_search: off`). Behind Hermes' tool search the agent has to discover
-     `mcp__spotify__play` before it can call it, and when it did not take that step it answered that it could not
-     play. The price is the prompt: about 35 thousand tokens a request with the servers of this profile instead
-     of about 14 thousand (nearly all of it read from the cache); the time to an answer is the same, 8–12 s.
+   The sign-in is kept in `~/.local/state/keryx/spotify.json` (mode 600), and a running bridge takes it by itself. It
+   lasts 180 days, Spotify's limit on a sign-in however often it is renewed: then `keryx-bridge spotify login`
+   again. Until then, and after it has ended, search goes on working, and `music_library` answers with the sentence
+   that says to sign in.
+5. `keryx-bridge check` should then say `ok music providers: … spotify: finds music, plays` and `ok Spotify's Web
+   API`, and the bridge's log `music: the providers that are on: spotify (finds music; plays), …`.
 
-   In the bridge's own requests the "Device status" lines say the same (`music control: …`: play with the Spotify
-   tools on the device Keryx) and add what only the speaker does, `music.sh mute` / `unmute` / `now`, with `music
-   playing from this speaker now: …`. An account that has no playlists and no saved tracks yet is told so when
-   they are asked for; anything asked for by name is searched.
+**Moving from the third-party server.** Before the bridge had a client of its own, search went through
+[`mcp-server-spotify`](https://github.com/llyfn/spotify-mcp), a third-party MCP server on `127.0.0.1:8767` that the
+voice model and Hermes both used. Whoever set that up takes it away once the steps above are done:
+
+1. The keys: `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` move from
+   `~/.config/keryx/spotify.env` to `bridge.env` (step 3), and `SPOTIFY_MCP_AUTH_TOKEN` goes from `bridge.env`. The
+   old server's login does not carry over: sign in anew (step 4).
+2. The voice model: the `[mcp.spotify]` table goes from `keryx.toml` (or the `spotify` entry from the old
+   `mcp.json`). Its hint, which told the model how to find and play, is now part of the music tools' own
+   descriptions.
+3. Hermes: the `spotify` server goes from the profile's `config.yaml` (`mcp_servers`) and `SPOTIFY_MCP_AUTH_TOKEN`
+   from its `.env`; the speaker's own server, `keryx`, is what it plays with
+   ([The speaker as an MCP server](#the-speaker-as-an-mcp-server)). The "Music on this speaker" section of its
+   `SOUL.md` is replaced by the one in [Music](#music), "Hermes": no device id is needed any more.
+4. The server itself: `systemctl --user disable --now keryx-spotify-mcp`, then delete
+   `~/.config/systemd/user/keryx-spotify-mcp.service`, its virtual environment `~/.local/share/spotify-mcp`, its
+   tokens `~/.spotify-mcp` and `~/.config/keryx/spotify.env`, and `systemctl --user daemon-reload`.
 
 **Worth knowing**
 
 - Spotify Premium is needed: for the Soloist API key and for playing.
-- The voice model is told what Hermes has (`keryx-bridge services`): of Spotify the tools the profile lets Hermes
-  use, not all the server could do. Plain requests (play this, pause, next) the voice model does itself, in a
-  fraction of a second; only music as part of a larger task goes to Hermes.
 - A build of the receiver stops working after 90 days (it exits with status 10, and the unit then does not restart
-  it): download the current one into the same place. The MCP server's login lasts about six months (Spotify's
-  limit on its refresh token), then `mcp-server-spotify auth` again.
+  it): download the current one into the same place.
 - The receiver's unit is part of `keryx-bridge.service`, since the sink is the bridge's: restarting the bridge
   restarts the receiver, which then is not Spotify's active device until something is played on it (`play_music`,
   `./music.sh resume`, or the Spotify app), and its own volume is back at the unit's `--initial-volume`.
 - The volume in the Spotify app is the receiver's own, a factor on Spotify's music before it reaches the speaker;
   the speaker's volume, the knob and `set_volume`, acts on everything. Keep Spotify's at 100.
+- Spotify tells the tracks only of the user's own playlists (since February 2026); any playlist can still be played
+  whole, by its id. Search gives at most 10 results of a kind.
+- All the apps of one developer account share its quota of requests: when Spotify limits them, the answer says for
+  how long, and nothing is asked of it until then.
 - Spotify's [developer policy](https://developer.spotify.com/policy) restricts apps that let a user control Spotify
   by voice: this is a personal setup at its owner's risk, and Spotify may revoke the app's Client ID.
 
-**Confinement.** Both units are sandboxed with what systemd gives a user unit without root, because the receiver is
-a closed binary and a user service otherwise has the user's whole account: an empty root file system with only the
-system's libraries, the program's own files and state, and (for the receiver) the PipeWire socket bound into it, so
-no home directory, no Docker, D-Bus or systemd sockets, no ssh agent; a PID namespace of its own and no `ptrace`,
-so no other process's memory or environment; a clean environment; no devices. The comments in the unit files say
-what each line closes and what was tried. What it cannot close: the network (the receiver streams from Spotify and
-listens for the app; a user unit cannot filter addresses), and PipeWire, through which a client can record what
-plays on that machine (music only: the board's microphone reaches the bridge over the network, not through
-PipeWire).
+**Confinement.** The receiver's unit is sandboxed with what systemd gives a user unit without root, because it is a
+closed binary and a user service otherwise has the user's whole account: an empty root file system with only the
+system's libraries, the program's own files and state, and the PipeWire socket bound into it, so no home directory
+(the bridge's settings and its Spotify sign-in among it), no Docker, D-Bus or systemd sockets, no ssh agent; a PID
+namespace of its own and no `ptrace`, so no other process's memory or environment; a clean environment; no devices.
+The comments in the unit file say what each line closes and what was tried. What it cannot close: the network (the
+receiver streams from Spotify and listens for the app; a user unit cannot filter addresses), and PipeWire, through
+which a client can record what plays on that machine (music only: the board's microphone reaches the bridge over the
+network, not through PipeWire).
 
-- `GET /keryx/music-search?q=get+lucky` — what the music providers that are on find, optionally with
-  `kinds=track,album,artist,playlist` (tracks without it) and `limit=N` of each kind (3):
-  `{"results": [{"provider": "spotify", "id": "spotify:track:…", "kind": "track", "title": …, "artist": …}]}`, and
-  `"failed": {"<provider>": why}` for one that did not answer; 409 with `{"error": …}` when none did
-- `GET /keryx/music-library?what=playlists` (or `saved`, or `items&id=<a playlist's id>`), optionally with `limit=N`
-  and `offset=N` — the user's own music, answered the same way, with `"total": {"<provider>": how many in all}`
 ## HTTP control
 
 For people and their scripts: what the `keryx-bridge` commands and the shell scripts at the repository's root call.
@@ -896,6 +860,12 @@ On the bridge's port, with the board's token, `Authorization: Bearer <KERYX_BRID
   `{"error": …}` when it could not be done
 - `GET /keryx/music-queue` — what plays and every track queued after it (a provider that has a queue; see Music):
   `{"playing": true, "title": …, "queue": [{"n": 1, "title": …, "artist": …, "uri": …, "from": "queue"}], "count": 4}`
+- `GET /keryx/music-search?q=get+lucky` — what the music providers that are on find, optionally with
+  `kinds=track,album,artist,playlist` (tracks without it) and `limit=N` of each kind (3):
+  `{"results": [{"provider": "spotify", "id": "spotify:track:…", "kind": "track", "title": …, "artist": …}]}`, and
+  `"failed": {"<provider>": why}` for one that did not answer; 409 with `{"error": …}` when none did
+- `GET /keryx/music-library?what=playlists` (or `saved`, or `items&id=<a playlist's id>`), optionally with `limit=N`
+  and `offset=N` — the user's own music, answered the same way, with `"total": {"<provider>": how many in all}`
 - `GET /keryx/music` — the board's: the music as the body, while some plays (see Music)
 - `GET /keryx/wakes?count=N` — the latest wakes in the wake log, newest first
 - `POST /keryx/wake-label` with `{"label": "false"|"true"|null}` and optionally `{"id": "…"}` — labels a wake (the
