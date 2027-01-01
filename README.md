@@ -50,8 +50,9 @@ The first Keryx, built into an Edifier R1100 speaker ([how](docs/assembly.md)):
   and how sure it is, in front of every request (`[voice: Alex 0.97]`, or `unknown` for a guest), so Hermes can
   answer each of them personally. The voice profiles come from a few minutes of each person talking through the
   board and stay on your machines ([voice ID](voiceid/README.md)).
-- **Hermes can speak first.** The bridge gives Hermes `say.sh` for reminders, timers and anything you asked to be
-  told later, and `set_volume.sh` for the speaker's volume.
+- **Hermes can speak first, and works the speaker.** The bridge is an MCP server too: the speaker as tools for
+  Hermes and other agents, on any machine. `say` for reminders, timers and anything you asked to be told later, the
+  volume, the microphone, the conversation, the music ([the bridge](bridge/README.md#the-speaker-as-an-mcp-server)).
 - **The room stays clean.** The XVF3800 cancels Keryx's own voice from the microphones (its playback is the echo
   reference), beam-forms towards the speaker and suppresses noise.
 

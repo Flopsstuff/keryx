@@ -183,6 +183,16 @@ break:
   outside otherwise; from outside the mute waits for the answer in progress to be said (`mute_after`), because the
   board ends the conversation when it mutes, and the agent calls it in the middle of the answer it is giving.
 
+The bridge's own MCP server is at `POST <path>/mcp` (`/keryx/mcp`) on the bridge's port: Streamable HTTP with plain
+JSON answers, no stream and no session, written by hand as the client in `mcp.py` is. It is not behind the board's
+token, and the board's token does not open it: each client has a token of its own, named in the settings file, and
+every call is logged with the client's name. Offered outside are `set_volume`, `mute_microphone`,
+`unmute_microphone`, `say`, `end_conversation`, `speaker_status`, `console`, `list_wakes` / `label_wake` and the
+music's (`now_playing`, `get_queue`, `music_control`, `play_music`, `mute_music`, `music_settings`); not the agent's
+own tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) nor `new_session`, which only the voice model has. This is
+how Hermes works the speaker, so the two may run on different machines: the bridge calls Hermes' API, Hermes calls
+this server, and neither uses the other's files, commands or Python.
+
 The settings file (`keryx_bridge/settings.py`: `keryx.toml` beside the config file, so
 `~/.config/keryx/keryx.toml`, or `KERYX_SETTINGS`) says what is joined to the bridge: `[mcp.<name>]`, the MCP
 servers for the voice model (what `mcp.json` held, which is no longer read); `[clients.<name>]` with `token_env`,
@@ -249,9 +259,14 @@ Behaviours that span several functions and are easy to break:
   the model's prompt; the history is cleared when the Hermes session changes, so both forget together
   (`new_session` does it when the user asks, and deletes the conversation's items at xAI too);
 - Hermes' system prompt (`keryx_bridge/prompts/live-agent.md` unless `KERYX_LIVE_AGENT_PROMPT_PATH`) ends with a
-  "Device status" section the bridge fills per request: board volume, where the bridge's code/config/service are,
-  `set_volume.sh` / `say.sh` / `mute.sh` / `music.sh` so Hermes on the same host can use them, what music plays,
-  and the date and time (last, so that the rest stays the same between requests);
+  "Device status" section the bridge fills per request. It tells the state only: the board's volume and
+  microphone, where the bridge's code/config/service are on the machine the bridge runs on (`BRIDGE_LINES`, worded
+  to be true when Hermes is elsewhere), what music plays, whom voice ID knows, and the date and time (last, so that
+  the rest stays the same between requests). What Hermes does to the speaker it does with the tools of the
+  bridge's own MCP server, which its profile has under the name `keryx` and the prompt calls so; the prompt keeps
+  when to use which (a goodbye before muting, ending the conversation when the user says it is over, labelling a
+  false wake). No line tells Hermes of a shell script any more, except the music's (`MUSIC_LINES`, still to be
+  rewritten);
 - voice ID (`keryx_bridge/voiceid.py`, made in `voiceid/`): each request goes to Hermes with `[voice: Name 0.97]`
   in front, from the audio of the utterance that led to it (by xAI's times for it in the microphone's stream); a
   conversation's belief carries over short pauses. The
@@ -292,11 +307,13 @@ Behaviours that span several functions and are easy to break:
   the voice model is told Hermes has count only the tools the profile's `tools.include` / `exclude` leave it;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
-- HTTP control on the bridge port with the board token: `GET /keryx/status`, `POST /keryx/volume`,
-  `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the bridge restarts),
-  `POST /keryx/console` (a safe set of console commands, checked on the board), `POST /keryx/end`,
-  `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log; Hermes labels a false wake with `wake_label.sh`
-  when told, as the prompt asks), `GET`/`POST /keryx/music-settings`, `POST /keryx/music-control`.
+- HTTP control on the bridge port with the board token, for people and their scripts: `GET /keryx/status`,
+  `POST /keryx/volume`, `POST /keryx/say`, `POST /keryx/mute` (a timed mute is the bridge's timer, lost if the
+  bridge restarts), `POST /keryx/console` (a safe set of console commands, checked on the board),
+  `POST /keryx/end`, `GET /keryx/wakes` and `POST /keryx/wake-label` (the wake log), `GET`/`POST
+  /keryx/music-settings`, `POST /keryx/music-control`. Beside them, with a client's token instead, `POST
+  /keryx/mcp`: the bridge's own MCP server (above), which is what agents use; Hermes labels a false wake with its
+  `label_wake` tool when told, as the prompt asks.
 
 Hermes is reached only through its API server (`/v1/chat/completions`, streamed, with `hermes.tool.progress`
 events); per-request options go in `model_options`. Latency is dominated by Hermes' agent loop, not by the audio

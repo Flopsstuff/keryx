@@ -41,7 +41,19 @@ bridge → board
   {"type":"music_set","duck_db":12,…}              any of those five settings, at any time: they act at once
   {"type":"music_stop"}                            the music is over: close that connection
 
-HTTP control on the same port, with the same token as `Authorization: Bearer …`: GET <path>/status (with "music",
+What the speaker can do is described once, in the registry of capabilities (capabilities.py), and reached three
+ways, all through the same code: by the voice model in a conversation (live.py), by agents over the bridge's own MCP
+server (below), and by people over the HTTP endpoints here, which the `keryx-bridge` commands and the shell scripts
+at the repository's root call.
+
+The bridge's own MCP server (mcpserver.py): POST <path>/mcp, MCP over Streamable HTTP with plain JSON answers, for
+the clients named in the settings file (keryx.toml, settings.py), each with a token of its own as `Authorization:
+Bearer …`. The board's token does not open it, and a client's token opens nothing else. Its tools are the
+capabilities offered outside: set_volume, mute_microphone, unmute_microphone, say, end_conversation, speaker_status,
+console, list_wakes and label_wake (with a wake log), and now_playing, get_queue, music_control, play_music,
+mute_music and music_settings (with music).
+
+HTTP control on the same port, with the board's token as `Authorization: Bearer …`: GET <path>/status (with "music",
 whether any plays, and "now_playing", what it is as far as that is known: music.py);
 POST <path>/volume with {"value": 0..100} or {"delta": n}, which answers with the volume the board reports back;
 POST <path>/say with {"text": "…"} and optionally {"volume": 0..100} or {"volume_delta": ±n}, which says it on the
@@ -65,8 +77,8 @@ id is given).
 
 With KERYX_NTFY_URL set the bridge also says the messages of an ntfy topic (announce.py).
 
-The bridge checks the token against the KERYX_BRIDGE_TOKEN setting. The Assistant, Hermes and the options are in
-voice.py, the conversation in live.py.
+The bridge checks the board's token against the KERYX_BRIDGE_TOKEN setting. The Assistant, Hermes and the options are
+in voice.py, the conversation in live.py.
 """
 
 import asyncio
@@ -88,6 +100,7 @@ from aiohttp import web
 from .announce import Announcer
 from .capabilities import Registry
 from .mcp import servers
+from .mcpserver import McpServer
 from .music import Music
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, spoken, untagged
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
@@ -96,31 +109,19 @@ from .wakelog import LABELS, WakeLog
 KEEP_S = 120  # seconds of the board's microphone kept: a conversation's stream to xAI, voice ID, the wake check
 REPO = PACKAGE.parents[1]
 INSTALLED = pathlib.Path(sys.argv[0]).name == "keryx-bridge"  # run as the command, not from source
-# where the bridge lives, so that Hermes, on the same machine, can look into it or change it when asked
+# where the bridge lives, so that Hermes can look into it or change it when asked. Hermes may run on another
+# machine, where these paths are not its own: the lines say whose they are. What Hermes does to the speaker it does
+# with the tools of the bridge's MCP server (mcpserver.py), not with anything on this machine
 BRIDGE_LINES = [
-    f"bridge code: {REPO} (git checkout of the Keryx repository: the bridge is bridge/keryx_bridge, this prompt "
-    "bridge/keryx_bridge/prompts/live-agent.md, the board's firmware firmware/)",
-    f"bridge config: {CONFIG} (holds API keys: never print or send them)" if CONFIG else "bridge config: none",
+    f"bridge code: {REPO} on the machine the bridge runs on (a git checkout of the Keryx repository: the bridge is "
+    "bridge/keryx_bridge, this prompt bridge/keryx_bridge/prompts/live-agent.md, the board's firmware firmware/)",
+    f"bridge config: {CONFIG} on the machine the bridge runs on (holds API keys: never print or send them)"
+    if CONFIG else "bridge config: none",
 ] + ([
-    "bridge service: systemd user unit keryx-bridge; logs: journalctl --user -u keryx-bridge; after changing the "
-    f"code: cd {REPO} && bridge/install.sh (restarts the service, which ends the current conversation)",
-] if os.environ.get("INVOCATION_ID") else []) + ([
-    f"volume control: {REPO}/set_volume.sh 0..100|+n|-n (no argument prints the current volume)",
-    f"microphone control: {REPO}/mute.sh [30m|2h] stops Keryx listening (optionally for a while), {REPO}/unmute.sh "
-    "starts it again; when the user asks you not to listen, say a short goodbye first, then mute",
-    f"board console: {REPO}/console.sh <command> runs a command on the board and prints its answer, e.g. "
-    "`ring brightness` (the LED ring's day/night brightness: `ring brightness night 5 22:00`), `status`, `config`; "
-    "only a safe set is allowed",
-    f"wake log: {REPO}/wake_label.sh lists the latest wakes (id, time, score, label); `wake_label.sh false` labels "
-    "the latest one false, `wake_label.sh false <id>` another one; `true` for a real one, `none` takes it off",
-    f"ending a conversation: {REPO}/end.sh makes Keryx stop listening once your answer has been played, instead of "
-    "waiting for silence: use it when the user says the conversation is over, with a short goodbye in the same "
-    "answer; `end.sh --now` cuts everything at once",
-    f'speak on your own: {REPO}/say.sh [--volume N] "text" (says it on the speaker, after any answer in progress; '
-    "for reminders, timers or anything the user asked to be told later; --volume 0..100 says it at that volume, on "
-    "the same scale as the volume above, and --volume -20 / +10 that far from it, without changing it: use a low "
-    "one at night or when asked to be quiet)",
-] if INSTALLED else [])
+    "bridge service: the systemd user unit keryx-bridge on the machine the bridge runs on; logs: journalctl --user "
+    f"-u keryx-bridge; after changing the code there: cd {REPO} && bridge/install.sh (restarts the service, which "
+    "ends the current conversation)",
+] if os.environ.get("INVOCATION_ID") else [])
 # and the music, where the bridge has any (music.py): the same orders the voice model gives with its own tools
 MUSIC_LINES = [
     "music control: this speaker is the Spotify Connect device named Keryx. Play, pause, skip and queue with your "
@@ -202,7 +203,8 @@ class Link:
             log("board ← listen_stop", conversation)
 
     def status(self):
-        """Lines for the "Device status" section of Hermes' prompt: the board's state and where the bridge lives."""
+        """Lines for the "Device status" section of Hermes' prompt: the board's state and where the bridge lives.
+        The state only: what Hermes can do to the speaker are the tools of the bridge's MCP server."""
         lines = []
         if self.ws is None:
             lines.append("board: not connected")
@@ -916,10 +918,13 @@ async def serve(args):
         app.router.add_post(args.path + "/music-settings", bridge.music.http_settings)
         app.router.add_post(args.path + "/music-control", bridge.music.http_control)
         app.router.add_get(args.path + "/music-queue", bridge.music.http_queue)
+        outside = McpServer(bridge)  # the same abilities as tools, for the clients of the settings file
+        app.router.add_post(args.path + "/mcp", outside.handle)  # any other method gets 405: there is no stream
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
         log(f"ready: ws://{args.host}:{args.port}{args.path}, waiting for the board. Ctrl-C stops.")
+        outside.announce(f"http://{args.host}:{args.port}{args.path}/mcp")
         servers.refresh(session)  # so that the log tells at once which of them answer
         announcer = asyncio.create_task(Announcer(bridge, session).run())
         music = asyncio.create_task(bridge.music.run())

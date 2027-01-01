@@ -115,15 +115,20 @@ or a firewall shows up right there.
 | `keryx-bridge pair` | configure the board on USB, see above |
 | `keryx-bridge status` | what the running bridge knows: board connected, firmware, volume |
 | `keryx-bridge volume 60` / `+10` / `-10` | the board's volume, 0–100 (100 is 0 dB, 0.5 dB a step) |
-| `./set_volume.sh 60` / `+10` / `-10` | the same from the repository's root, printing just the number (no argument: the current volume); the bridge tells Hermes about it, so Hermes can change the volume when asked |
-| `keryx-bridge say [--volume N\|+n\|-n] TEXT`, `./say.sh [--volume N\|+n\|-n] "TEXT"` | say something on the board now (after an answer in progress), optionally at volume N (0–100, the board's scale) or n steps from the board's, without changing the board's volume; the bridge tells Hermes about `say.sh`, so Hermes can speak on its own (reminders, timers) and quietly at night |
-| `keryx-bridge console LINE`, `./console.sh LINE` | run a command on the board's console over Wi-Fi and print its answer, e.g. `ring brightness night 5 22:00`, `status`, `config`; only a safe set (the rest needs the board on USB). Hermes knows about it |
-| `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts; Hermes knows about these too |
-| `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button). Hermes knows about it and ends the conversation when you say it is over |
+| `./set_volume.sh 60` / `+10` / `-10` | the same from the repository's root, printing just the number (no argument: the current volume) |
+| `keryx-bridge say [--volume N\|+n\|-n] TEXT`, `./say.sh [--volume N\|+n\|-n] "TEXT"` | say something on the board now (after an answer in progress), optionally at volume N (0–100, the board's scale) or n steps from the board's, without changing the board's volume |
+| `keryx-bridge console LINE`, `./console.sh LINE` | run a command on the board's console over Wi-Fi and print its answer, e.g. `ring brightness night 5 22:00`, `status`, `config`; only a safe set (the rest needs the board on USB) |
+| `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts |
+| `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button) |
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
 | `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|mute\|unmute`, `music play\|queue URI`, `./music.sh [...]` | work what plays (Spotify's receiver or an MPRIS player), play or queue a Spotify URI, or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it. Hermes is told of `mute`, `unmute` and `now`; it plays with its Spotify tools |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
-| `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id. Hermes does it when you tell Keryx it woke up by mistake |
+| `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id |
+
+The commands from `status` on, and the scripts over them, are for people on the bridge's machine: they go through
+the [HTTP control](#http-control) of a bridge running there. Hermes and other agents do the same things with the
+tools of [the bridge's own MCP server](#the-speaker-as-an-mcp-server), from any machine, and the voice model with
+its own functions; all three reach the same code.
 
 Logs: `journalctl --user -u keryx-bridge -f`. Every line has the wall clock and, inside a conversation, the
 milliseconds since its wake word: what xAI heard and said, the model's tool calls, every request to Hermes with its
@@ -217,6 +222,76 @@ hint = "The lights at home: on and off, brightness, colour, scenes"
 - These servers used to be in `~/.config/keryx/mcp.json` (`KERYX_MCP_CONFIG`), which is no longer read. While one
   is still there and the settings file names no server, the log says so when the bridge starts, and `keryx-bridge
   check` fails with its servers written out as the tables to paste into `keryx.toml`; then delete the old file.
+
+## The speaker as an MCP server
+
+The bridge is an MCP server itself: the speaker as a set of tools, for Hermes and for any other agent that is to work
+it. It is how Hermes changes the volume, mutes the microphone, speaks on its own or ends the conversation: by
+calling a tool over the network, from whatever machine it runs on, with no terminal and no scripts on the bridge's
+machine. The server is at `http://<bridge host>:8765/keryx/mcp`, on the port the board connects to: MCP over
+Streamable HTTP, answered with plain JSON (`keryx_bridge/mcpserver.py`; no event stream, no session).
+
+| Tool | What it does |
+|---|---|
+| `set_volume` | the speaker's volume: `level` is 0–100, or a change such as `+10` or `-10`; answers with the volume the board reports |
+| `mute_microphone` | the microphone off, for `minutes` or until unmuted. With nobody talking to the speaker, at once. During a conversation, once the answer in progress has been said (the board ends the conversation when it mutes, so muting at once would cut the very answer that says goodbye); if the user speaks again first, it stays on |
+| `unmute_microphone` | the microphone back on |
+| `say` | says `text` on the speaker, after any answer in progress, and answers once it has been played; `volume` (0–100, or `-20` / `+10` from the speaker's) says it quieter or louder without changing the speaker's volume. For reminders and timers, not for the answer to a request |
+| `end_conversation` | ends the conversation once the answer in progress has been played, or at once with `now` |
+| `speaker_status` | the board connected or not, its firmware, the volume, the microphone, whether a conversation is on, what music plays |
+| `console` | a line of the board's console and what it printed; the board allows only its safe set |
+| `list_wakes`, `label_wake` | the wake log: the latest wakes, and labelling one `false`, `true` or `none` (only while a [wake log](#wake-log) is kept) |
+| `now_playing`, `get_queue`, `music_control`, `play_music`, `mute_music`, `music_settings` | the [music](#music), as the voice model has it, and the five settings of its mix (only on a bridge that plays music) |
+
+They are the same capabilities the voice model has as its functions, each described once
+(`keryx_bridge/capabilities.py`) and carried out by the same code as the `keryx-bridge` commands. A tool acts at
+once, and nobody is asked first. The agent's own tools of the voice model (`ask_hermes` and the rest) are not
+offered here.
+
+**Who may call.** Not whoever has the board's token: that one (`KERYX_BRIDGE_TOKEN`) opens the board's endpoints and
+the [HTTP control](#http-control), and is refused here. Each client gets a token of its own:
+
+1. Make a token, `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`, and put it into
+   `~/.config/keryx/bridge.env` under a name of your choice: `KERYX_CLIENT_HERMES_TOKEN=…`.
+2. Name the client in [the settings file](#the-settings-file), with the setting that holds its token:
+
+   ```toml
+   [clients.hermes]
+   token_env = "KERYX_CLIENT_HERMES_TOKEN"
+   ```
+
+3. Restart the bridge (the tokens of `bridge.env` are read when it starts; the list of clients itself is read
+   again whenever the file changes). The log then says `MCP server: http://…/keryx/mcp for hermes; tools: …`, and
+   `keryx-bridge check` lists the clients.
+
+The client sends the token as `Authorization: Bearer …`. A request without a known client's token gets 401. With no
+client in the file the server lets nobody in, and the log says at the start that it is off. Every call is logged
+with the client's name: `MCP server: hermes → set_volume(level='-10')`. What a client may do is not told apart yet:
+each sees every tool.
+
+**Hermes.** Give the profile the speaker talks to this server under the name `keryx`, which is what the bridge's
+prompt for Hermes calls it. In the profile's `config.yaml`, with the token in the profile's `.env` as
+`KERYX_MCP_TOKEN` (the address and the token here are made up):
+
+```yaml
+mcp_servers:
+  keryx:
+    url: http://192.0.2.10:8765/keryx/mcp
+    headers:
+      Authorization: Bearer ${KERYX_MCP_TOKEN}
+    enabled: true
+```
+
+```bash
+KERYX_MCP_TOKEN=put-the-clients-token-here          # in ~/.hermes/profiles/<profile>/.env
+```
+
+With the bridge and Hermes on one machine the address is `http://127.0.0.1:8765/keryx/mcp`. Hermes then has the
+speaker in every channel that reaches that profile, not only in answers to the speaker. The bridge's prompt for
+Hermes (`prompts/live-agent.md`) says when to use which: a goodbye before muting, ending the conversation when the
+user says it is over, labelling a false wake, speaking on its own at a low volume at night. The "Device status"
+lines the bridge adds to every request tell only the speaker's state; the shell scripts at the repository's root
+stay for people, and Hermes is no longer told of them.
 
 ## The settings file
 
@@ -316,7 +391,10 @@ instructions, and `keryx_bridge/prompts/live-agent.md` Hermes' system prompt, wh
 own: its requests come restated and already acknowledged, so it answers with the result only, short and written for
 the ear, in Russian by default, with xAI's speech tags where they help (`[laugh]`, `[pause]`, `<whisper>…</whisper>`,
 `<singing>…</singing>` and the rest). The bridge appends a "Device status" section to it with every request: the
-board's volume, what plays, and where the bridge's commands are.
+speaker's state (the volume, the microphone, what plays, whom voice ID knows, the date and time) and where the
+bridge's code, config and service are, on the machine the bridge runs on. What Hermes does to the speaker it does
+with the tools of [the bridge's own MCP server](#the-speaker-as-an-mcp-server), which the prompt calls the `keryx`
+server.
 
 | Option | What |
 |---|---|
@@ -409,7 +487,8 @@ own input, the ASR beam at 16 kHz, ending at the detection) to `/keryx/wake-clip
 as `~/.local/share/keryx/wakes/<YYYY-MM-DD>/<HHMMSS-mmm>.wav` with a JSON of the same name: time, score and the
 user's `label`. The id of a wake is `<YYYY-MM-DD>/<HHMMSS-mmm>`. The label comes from the conversation: say "это
 было ложное срабатывание" and the voice model labels the wake that started it (`false_wake`) and stops listening;
-`wake_label.sh false` labels the latest wake by hand, and Hermes knows of it. False wakes go into the wake word's
+`wake_label.sh false` labels the latest wake by hand, and Hermes can with its `label_wake` tool. False wakes go into
+the wake word's
 negatives ([../wakeword/README.md](../wakeword/README.md)).
 
 **Wake check.** The wake word on the board sometimes fires on room noise (a creak, a whistle). So each clip also
@@ -431,9 +510,10 @@ stay on this machine and out of git. A clip is 96 KB; nothing is deleted.
 
 ## Announcements from other agents (ntfy)
 
-`say.sh` works only on the bridge's machine. For agents anywhere else the bridge can subscribe to a topic of an
-[ntfy](https://ntfy.sh) server and say what is published there; the connection goes out from the bridge, so nothing
-of it is open to the internet:
+`say.sh` works only on the bridge's machine, and the `say` tool of [the bridge's own MCP
+server](#the-speaker-as-an-mcp-server) only for an agent that can reach the bridge and has been given a token. For
+agents anywhere else the bridge can subscribe to a topic of an [ntfy](https://ntfy.sh) server and say what is
+published there; the connection goes out from the bridge, so nothing of it is open to the internet:
 
 ```bash
 curl -H "Authorization: Bearer $NTFY_TOKEN" -d "The build is ready" https://ntfy.example.com/keryx-say
@@ -679,11 +759,13 @@ PipeWire).
 
 ## HTTP control
 
-On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
+For people and their scripts: what the `keryx-bridge` commands and the shell scripts at the repository's root call.
+On the bridge's port, with the board's token, `Authorization: Bearer <KERYX_BRIDGE_TOKEN>` (a client's token of
+[the MCP server](#the-speaker-as-an-mcp-server) is refused here, as the board's is there):
 
-- `GET /keryx/status` — `{"connected": …, "id": …, "firmware": …, "volume": …, "conversation": …,
-  "music": true|false, "now_playing": {…}, "hermes_session": …, "hermes_idle_s": …}` (`now_playing`: what plays, see
-  [Music](#music))
+- `GET /keryx/status` — `{"connected": …, "id": …, "firmware": …, "volume": …, "muted": …, "muted_until": …,
+  "conversation": …, "music": true|false, "now_playing": {…}, "hermes_session": …, "hermes_idle_s": …}`
+  (`now_playing`: what plays, see [Music](#music))
 - `POST /keryx/volume` with `{"value": 0..100}` or `{"delta": n}` — answers with the volume the board reports back
 - `POST /keryx/say` with `{"text": "…"}` and optionally `{"volume": 0..100}` or `{"volume_delta": ±n}` (from the
   board's volume) — says it on the board and answers
@@ -708,8 +790,11 @@ On the bridge's port, with `Authorization: Bearer <KERYX_BRIDGE_TOKEN>`:
 - `POST /keryx/wake-label` with `{"label": "false"|"true"|null}` and optionally `{"id": "…"}` — labels a wake (the
   latest without an id) and answers with it
 - `POST /keryx/wake-clip` — the board's, with the clip as the body (see the wake log)
+- `POST /keryx/mcp` — [the bridge's own MCP server](#the-speaker-as-an-mcp-server), with a client's token, not
+  the board's; any other method there gets 405
 
-Hermes can use these from its terminal tool, for example to change the volume when asked.
+An endpoint and the tool of the same thing call the same code, so they cannot drift apart. Agents use the MCP
+server: it needs no shell on the bridge's machine, and its tools describe themselves.
 
 ## Protocol
 
