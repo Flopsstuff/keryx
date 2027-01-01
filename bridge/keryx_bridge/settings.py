@@ -171,7 +171,8 @@ class Settings:
         """The file is there and cannot be opened (its permissions, the disk): what was read before stays, the
         log says so once, and the next load() tries again, as nothing about the file need change for it to work."""
         if str(e) != self.error:
-            log(f"settings: {path} cannot be read, " + ("nothing of it is used" if first else "what it said before stays") + f": {e}")
+            kept = "nothing of it is used" if first else "what it said before stays"
+            log(f"settings: {path} cannot be read, {kept}: {e}")
         self.error, self.stamp, self.path, self.seen = str(e), None, path, True
 
     def take(self, data):
