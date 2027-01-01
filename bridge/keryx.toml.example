@@ -37,10 +37,16 @@
 #token_env = "KERYX_CLIENT_HERMES_TOKEN"
 
 # --- The agent ----------------------------------------------------------------------------------------------------
-# Whom the voice model hands the work it cannot do itself. Read and kept, not acted on yet: the agent is Hermes,
-# reached as bridge.env says (HERMES_URL, HERMES_API_KEY).
-[agent]
-kind = "hermes"
+# Whom the voice model hands the work it cannot do itself: an action, the user's accounts and data, memory from one
+# day to the next. "hermes" is Hermes, reached over its API as bridge.env says (HERMES_URL, HERMES_API_KEY), on this
+# machine or another. "none" is a speaker without an agent: the voice model talks, searches the web, works the
+# speaker, the MCP servers above and the music, and says what it cannot do.
+# Without this table the agent is Hermes when bridge.env has HERMES_URL or HERMES_API_KEY, and none otherwise: say
+# it here to have it otherwise, or just to have it said. Read when the bridge starts: restart it after a change.
+# bridge/README.md, "The agent".
+#
+#[agent]
+#kind = "hermes"
 
 # --- Music --------------------------------------------------------------------------------------------------------
 # The music providers that are on, in order of preference: who finds music, tells what plays and takes the orders to

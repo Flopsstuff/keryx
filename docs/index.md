@@ -10,8 +10,8 @@ answer.
   pair it with the bridge. No ESP-IDF needed.
 - [setup.sh](../setup.sh) — all of it in one go on the bridge's machine: installs the bridge, flashes, pairs.
 - [Bridge](../bridge/README.md) — the service between the board and Hermes: install, pairing, commands, the
-  conversation and its voice model, signing in to xAI, the settings file, MCP servers for the voice model and the
-  speaker as an MCP server for agents, HTTP control, music and Spotify.
+  conversation and its voice model, the agent (Hermes, or a speaker without one), signing in to xAI, the settings
+  file, MCP servers for the voice model and the speaker as an MCP server for agents, HTTP control, music and Spotify.
 - [Assembly](assembly.md) — the first Keryx built into an Edifier R1100 speaker: where everything goes, with
   photos.
 - [CAD](../cad/README.md) — the printed parts (the mic hat, the encoder knob): parametric Onshape features and their

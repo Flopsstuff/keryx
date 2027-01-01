@@ -138,7 +138,9 @@ The bridge under test talks to the real Hermes, in a session of its own (the sta
 its tools on the real speaker, so keep what is asked of it harmless. Without a sign-in in that state folder the
 conversations run on `XAI_API_KEY`, billed by the minute. To see what the speaker does when a conversation cannot
 start, run the bridge with `KERYX_XAI_AUTH=subscription` and nobody signed in: the board gets the recorded phrase
-as one answer, then `listen_stop`.
+as one answer, then `listen_stop`. To try the speaker without an agent, give the bridge under test a settings file
+that says `[agent]` `kind = "none"` (`KERYX_SETTINGS=<file>`); to try it with the agent away, a `HERMES_URL` where
+nothing listens.
 
 ## `ota_push` — flash a build over Wi-Fi
 

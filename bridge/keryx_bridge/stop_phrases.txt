@@ -1,5 +1,5 @@
 # Phrases that end a conversation at once, on the bridge itself, without the voice model: Keryx stops listening (and
-# stops what it is saying), and Hermes only gets a note about it with the next request. One phrase per line. A phrase
+# stops what it is saying), and the agent only gets a note about it with the next request. One phrase per line. A phrase
 # ends the conversation only when it is the whole utterance (after a leading "Hey Keryx"); case, punctuation and ё/е
 # do not matter.
 # Speech recognition spells some words in more than one way: list every spelling it uses (the bridge's log shows

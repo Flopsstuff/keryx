@@ -3,13 +3,13 @@
 A capability is a name, a description, its arguments, the function that carries it out, and who may see it. The
 registry has two faces. Inward, the voice model's functions (live.py: `Registry.functions()` goes into the session's
 `tools`, and `LiveConversation.tool()` carries out a call). Outward, the tools of the bridge's own MCP server
-(mcpserver.py: `Registry.tools()` and `Registry.call()`), for Hermes and any other agent that is given a token. The
+(mcpserver.py: `Registry.tools()` and `Registry.call()`), for the agent and any other that is given a token. The
 HTTP endpoints and the shell scripts over them stay, for people, and call the same code as a capability does
 (server.py: `Link.set_volume`, `Bridge.mute`, `Bridge.answer_say`, `Music.control` and the rest).
 
 Three things about a capability are not the same for the two faces, and are said here:
 - who sees it (`voice`, `outside`), and whether it is there at all right now (`available`: a wake log is kept, a
-  music provider that is on can do it, there is a channel for music to the board);
+  music provider that is on can do it, there is a channel for music to the board, the bridge has an agent);
 - its wording: the voice model's descriptions were tuned by ear on a real speaker and are not to be reworded, so
   where one does not fit a client outside ("once your goodbye has been said"), the capability has a second
   description, and if need be other arguments, for outside;
@@ -192,6 +192,14 @@ def works_music(bridge):
 
 def has_wake_log(bridge):
     return bridge.wakelog is not None
+
+
+def has_agent(bridge):
+    return bridge.assistant.agent is not None  # whom the voice model hands work to (the package `agents`)
+
+
+def no_agent(bridge):
+    return bridge.assistant.agent is None
 
 
 # ------------------------------------------------------------ the agent: the voice model's own, in a conversation
@@ -430,26 +438,34 @@ async def music_settings(bridge, caller, arguments):
 # ------------------------------------------------------------ the capabilities, in the order they are offered
 
 CAPABILITIES = [
-    # the agent's, and the conversation's own: the voice model only
+    # the agent's, offered when the bridge has one, and the conversation's own: the voice model only
     Capability("ask_agent",
                "Hand the user's request to the agent, which can act, look things up and use the user's data and "
                "memory. Returns at once; the agent works in the background and its answer is spoken to the user "
                "automatically.",
-               ask_agent, voice=True,
+               ask_agent, voice=True, available=has_agent,
                arguments={"request": "The user's whole request restated completely: every name, number, constraint "
                                      "and correction they gave."}),
     Capability("steer_agent",
                "Change, extend or redirect the task the agent is already working on (\"actually make it Thursday\", "
                "\"also check the logs\") instead of starting a new one.",
-               steer_agent, voice=True, arguments={"message": "The user's change, restated completely."}),
+               steer_agent, voice=True, available=has_agent,
+               arguments={"message": "The user's change, restated completely."}),
     Capability("cancel_agent",
                "Stop the task the agent is working on, only when the user wants it stopped with nothing in its place.",
-               cancel_agent, voice=True),
+               cancel_agent, voice=True, available=has_agent),
     Capability("new_session",
                "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
                "conversation and the earlier ones, is forgotten by you and by the agent, and a task under way is "
                "stopped. What the agent keeps in its long-term memory stays. The conversation goes on.",
-               new_session, voice=True,
+               new_session, voice=True, available=has_agent,
+               arguments={"also": "What else the user asked for in the same utterance, restated completely; empty "
+                                  "when nothing. You get a turn to do it."}),
+    # the same without an agent: the session is the bridge's own, and the model's memory of the talk goes with it
+    Capability("new_session",
+               "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
+               "conversation and the earlier ones, is forgotten by you. The conversation goes on.",
+               new_session, voice=True, available=no_agent,
                arguments={"also": "What else the user asked for in the same utterance, restated completely; empty "
                                   "when nothing. You get a turn to do it."}),
     Capability("end_conversation",

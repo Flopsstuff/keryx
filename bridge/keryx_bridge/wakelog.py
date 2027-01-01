@@ -7,8 +7,8 @@ audio the model fired on; the conversation may hear L instead) to /keryx/wake-cl
   <folder>/<YYYY-MM-DD>/<HHMMSS-mmm>.json   {"time", "score", "label"}, and with the wake check (wakecheck.py)
                                             "stt" (what xAI heard in the clip) and "guess" ("true"/"false")
 
-and its id is "<YYYY-MM-DD>/<HHMMSS-mmm>". The label is the user's, set through Hermes (wake_label.sh,
-POST /keryx/wake-label): "false" for a false wake, "true" for a real one, null for not labelled.
+and its id is "<YYYY-MM-DD>/<HHMMSS-mmm>". The label is the user's, set through the voice model or an agent
+(wake_label.sh, POST /keryx/wake-label): "false" for a false wake, "true" for a real one, null for not labelled.
 """
 
 import json

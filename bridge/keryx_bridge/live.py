@@ -3,12 +3,13 @@
 One WebSocket to xAI's Voice Agent API (wss://api.x.ai/v1/realtime) carries the board's microphone up and the
 model's speech down for the whole conversation: the model hears the room while it talks, decides itself when the
 user has finished or interrupts, and answers small talk and general questions in its own voice. Work it cannot do it
-hands to Hermes with three tools:
-`ask_agent` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, voice.py's
-`hermes_stream`), `steer_agent` changes the task under way (that request is dropped and a new one carries the
-change) and `cancel_agent` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
-`force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
-controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
+hands to the agent, when the bridge has one (the package `agents`), with three tools:
+`ask_agent` starts a task (one request to the agent in the bridge's session, voice.py's `ask_agent`), `steer_agent`
+changes the task under way (that request is dropped and a new one carries the change) and `cancel_agent` stops it.
+The agent's answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
+model's voice, with no second pass through the model. Without an agent the model is not offered these tools, its
+prompt leaves out the passages about an agent (`fitted`), and the rest is the same. The speaker's own
+controls the model works itself, at once, without the agent: the volume, muting the microphone, marking a false wake,
 ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what
 played as the conversation began, and what comes next), the whole queue (get_queue), pausing, resuming, skipping,
 repeating and seeking (music_control), finding music with every provider that is on (search_music) or in the user's
@@ -16,15 +17,14 @@ own library (music_library), playing what was found by its id (play_music) and m
 (mute_music). All of these are capabilities of the registry (capabilities.py), which describes each once, gives
 the session its functions, carries out the model's calls and says how the conversation goes on around each (`tool`).
 The tools of the MCP servers in the settings file (mcp.py) the model calls too, through the bridge.
-Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
 The session is opened with a short-lived client secret that the bridge mints itself for every conversation (xai.py):
-on the xAI subscription it is signed in to, else on the API key. Nothing of Hermes' installation is used for it.
+on the xAI subscription it is signed in to, else on the API key.
 
 A LiveConversation is made by the Assistant (voice.py) for every wake word, around its microphone, speaker and
 board, and ends on silence, a stop phrase (an utterance that is one ends it at once, here, without the model), the
 end command, the stop button or a false wake; the model can also end it itself after a goodbye
-(`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
+(`end_conversation`). Requests to the agent carry the voice ID tag of the utterance
 that led to them, and the model is told who is speaking with the same tag as a line of the conversation: first from
 the wake phrase in the board's wake clip, so that it knows before the first utterance is over, then whenever an
 utterance changes it. When the session cannot start (no sign-in and no key, the limit, xAI away, settings it did not
@@ -39,10 +39,8 @@ Keryx" made of its own words (or of nothing) is its echo interrupting it.
 import asyncio
 import base64
 import collections
-import fnmatch
 import inspect
 import json
-import os
 import pathlib
 import re
 import time
@@ -55,8 +53,8 @@ import numpy as np
 from . import xai
 from .capabilities import BOARD, VOICE, Caller
 from .mcp import servers
-from .voice import (SENTENCE_END, STT_RATE, Exchange, apply_gain, dbfs, log, similar, speakable, state_file,
-                    tags_closed, untagged, words)
+from .voice import (SENTENCE_END, STT_RATE, Exchange, apply_gain, dbfs, log, similar, speakable, tags_closed,
+                    untagged, words)
 from .voiceid import PAD as VOICE_PAD
 from .xai import XaiError
 
@@ -72,17 +70,14 @@ MCP_WAIT = 1.0  # s the MCP servers get beyond the client secret, which they are
 SETUP_WAIT = 5.0  # s xAI has to take the session's settings
 WAKE_VOICE = 1.0  # s of the wake clip's end that voice ID hears: the wake phrase without the room before it
 VOICE_NEWS = 0.15  # the model hears of the same speaker again when voice ID's confidence moved by this much
-SERVICES_WAIT = 90  # s Hermes' CLI gets for one answer: its MCP servers, or the tools of one of them
-SERVICE_TOOLS = 8  # names of a service's tools that go into the prompt
-SERVICE_CHARS = 240  # of a service's description
 TAIL_WAIT = 0.6  # s without more text after which the end of a sentence is said, though no next one has begun
 TAIL = re.compile(r"[.!?…]+[»\"')]*\s*$")
 THINKING_AGAIN = 45.0  # s after which the board is asked for its thinking loop again (it stops by itself after 60)
-CONTEXT_TURNS, CONTEXT_CHARS = 6, 900  # how much of the spoken conversation goes to Hermes with a request
+CONTEXT_TURNS, CONTEXT_CHARS = 6, 900  # how much of the spoken conversation goes to the agent with a request
 HISTORY_CHARS = 6000  # how much of the session's earlier conversations goes into the model's prompt
 
-# in front of a request to Hermes that replaces the one it was working on; prompts/live-agent.md tells it that
-# bracketed lines come from the bridge
+# in front of a request to the agent that replaces the one it was working on; its prompt (prompts/live-agent.md)
+# tells it that bracketed lines come from the bridge
 CHANGED = "[The user changed the request you were working on: this is the request as changed]"
 
 MINTING = set()  # client secrets being asked for, so that one a conversation stopped waiting for is not collected
@@ -96,18 +91,6 @@ def web_search(args):
     city, _, country = (part.strip() for part in args.live_location.rpartition(","))
     place = {key: value for key, value in (("city", city), ("country", country)) if value}
     return [{"type": "web_search", **({"location": place} if place else {})}]
-
-
-def hermes_home(args):
-    """The Hermes home whose services the model is told of: --live-hermes-home, else the profile in the Hermes URL
-    (…/p/<profile>/v1 → ~/.hermes/profiles/<profile>), else ~/.hermes."""
-    if args.live_hermes_home:
-        return pathlib.Path(args.live_hermes_home).expanduser()
-    root = pathlib.Path("~/.hermes").expanduser()
-    profile = re.search(r"/p/([^/]+)/", args.hermes + "/")
-    if profile and (root / "profiles" / profile[1]).is_dir():
-        return root / "profiles" / profile[1]
-    return root
 
 
 def failure(error):
@@ -129,46 +112,29 @@ def failure(error):
     return "failed", f"{type(error).__name__}: {error}"
 
 
-DESCRIBE = """You are asked by the voice bridge of the home speaker, not by a person: nothing you answer is said aloud.
-Below are services connected to you (MCP servers), each with the tools it gives you. The speaker's voice model needs
-to know what each is for, so that it hands you the right requests. For every service write one line, exactly in the
-form `name: description`: what it is and what a person would ask it for, in English, at most 25 words, no markup.
-Go by the lists below and by what you already know of these services; do not call any tool. Write nothing else."""
+# in the voice model's prompt (prompts/live.md): a line that is one of these, alone, says whom the lines after it are
+# for, until the next such line
+WITH_AGENT, WITHOUT_AGENT, EITHER_WAY = "<!-- with an agent -->", "<!-- without an agent -->", "<!-- either way -->"
 
 
-def config_stamp(args):
-    """Which Hermes config a collection of services belongs to: its home and the config's time of change."""
-    home = hermes_home(args)
-    try:
-        return [str(home), (home / "config.yaml").stat().st_mtime_ns]
-    except OSError:
-        return [str(home), None]
-
-
-async def hermes_cli(args, *command):
-    """The JSON a command of Hermes' own CLI prints, in the profile the speaker talks to. Seconds each."""
-    hermes = pathlib.Path(args.live_hermes).expanduser()
-    proc = await asyncio.create_subprocess_exec(
-        str(hermes / "venv" / "bin" / "hermes"), *command, cwd=str(hermes),
-        env={**os.environ, "HERMES_HOME": str(hermes_home(args))}, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), SERVICES_WAIT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise RuntimeError(f"hermes {' '.join(command)}: nothing within {SERVICES_WAIT} s") from None
-    text = out.decode(errors="replace")
-    start = re.search(r"^[\[{]", text, re.M)
-    if not start:
-        why = (err.decode(errors="replace").strip().splitlines() or ["no output"])[-1]
-        raise RuntimeError(f"hermes {' '.join(command)}: {why[:300]}")
-    return json.loads(text[start.start():])
+def fitted(prompt, agent):
+    """The voice model's prompt as it reads with an agent or without one. The prompt speaks of the agent in many
+    places; the lines that do stand after a marker line (WITH_AGENT) and are left out without an agent, and where
+    something has to be said in their place, it stands after WITHOUT_AGENT. The marker lines themselves never reach
+    the model, and a prompt without any is taken as it is."""
+    kept, whose = [], EITHER_WAY
+    for line in prompt.splitlines():
+        if line.strip() in (WITH_AGENT, WITHOUT_AGENT, EITHER_WAY):
+            whose = line.strip()
+        elif whose == EITHER_WAY or (whose == WITH_AGENT) == bool(agent):
+            kept.append(line)
+    return "\n".join(kept)
 
 
 def earlier(history, now, but=None):
     """The session's conversations before the one that began at `but`, for the model's prompt: oldest first, each
     under when it was, each phrase with who said it. The model starts every conversation with nothing; this is its
-    memory of the session, as long as Hermes' own (--session-timeout). The newest HISTORY_CHARS of it."""
+    memory of the session, as long as the agent's own (--session-timeout). The newest HISTORY_CHARS of it."""
     lines, conversation, speaker = [], object(), None
     for turn in history:
         if turn.get("conversation") == but:
@@ -189,167 +155,6 @@ def earlier(history, now, but=None):
             break
         kept.append(line)
     return "\n".join(reversed(kept))
-
-
-def chosen(name, selection):
-    """Whether Hermes may use a server's tool, by the profile's `tools` of that server: only what `include` names
-    when there is one, else all but what `exclude` names; exact names or fnmatch patterns, as Hermes takes them."""
-    selection = selection if isinstance(selection, dict) else {}
-    include, exclude = ([p] if isinstance(p, str) else [str(x) for x in p or []]
-                        for p in (selection.get("include"), selection.get("exclude")))
-    if include:
-        return any(fnmatch.fnmatchcase(name, pattern) for pattern in include)
-    return not any(fnmatch.fnmatchcase(name, pattern) for pattern in exclude)
-
-
-class Services:
-    """What is connected to Hermes, for the model's prompt: the MCP servers switched on in its profile, each with a
-    line on what it is for and the names of some of its tools. The model then knows a service when the user names
-    it or asks for what it does, and that it is the agent's to work.
-
-    Collecting takes Hermes' CLI seconds per server and one request to Hermes, so it is done once and kept in a
-    file beside the session file (services.json): `hermes mcp list` for what is on, `hermes mcp get --probe` for a
-    server's tools, and Hermes itself for the one line on each. A conversation only reads what is in memory. The
-    collection runs again, in the background, when the profile's config.yaml has changed, and then asks only the
-    servers that are new or changed (or that did not answer last time, when the bridge starts); `keryx-bridge
-    services --refresh` asks them all. Of a server's tools only those the profile lets Hermes use count (its
-    `tools.include` / `tools.exclude`): the model is told what Hermes can do with a service, not all the service
-    could. A description changed by hand in the file is kept as long as the server's entry in Hermes and that set
-    of tools are the same; an empty one is asked for again."""
-
-    def __init__(self):
-        self.servers = None  # as in the file; None: not read yet
-        self.stamp = None  # config_stamp() of the collection
-        self.task = None
-
-    @staticmethod
-    def path():
-        return state_file().with_name("services.json")
-
-    def read(self):
-        try:
-            kept = json.loads(self.path().read_text())
-            self.servers, self.stamp = [dict(s) for s in kept["servers"]], kept.get("config")
-        except (OSError, ValueError, KeyError, TypeError):
-            self.servers, self.stamp = [], None
-
-    def lines(self, app, start=False):
-        """The prompt's lines, one per service that is on. Never waits: a collection that is due starts in the
-        background, and its result is for the conversations after it."""
-        if self.servers is None:
-            self.read()
-        due = self.stamp != config_stamp(app.args) or \
-            (start and any(s.get("enabled") and s.get("error") for s in self.servers))
-        if due and (self.task is None or self.task.done()):
-            self.task = asyncio.create_task(self.collect(app))
-        return [self.line(s) for s in self.servers if s.get("enabled")]
-
-    @staticmethod
-    def line(server):
-        names = [name for name, _ in server.get("tools") or []]
-        tools = ", ".join(names[:SERVICE_TOOLS]) + (f" and {len(names) - SERVICE_TOOLS} more"
-                                                    if len(names) > SERVICE_TOOLS else "")
-        said = " ".join(str(server.get("description") or "").split())[:SERVICE_CHARS]
-        return f"{server['name']}: " + " ".join(part for part in (
-            said + ("" if not said or said[-1] in ".!?" else "."), f"Tools: {tools}." if tools else "") if part)
-
-    async def collect(self, app, again=False):
-        """again: ask every server that is on, not only the new, the changed and the ones that did not answer."""
-        t0, args = time.monotonic(), app.args
-        stamp = config_stamp(args)
-        if self.servers is None:
-            self.read()
-        try:
-            listed = await hermes_cli(args, "mcp", "list", "--json")
-        except (OSError, ValueError, RuntimeError) as e:
-            log(f"live: Hermes' MCP servers cannot be listed, the services stay as they were: {e!r}")
-            self.stamp = stamp  # not tried again until the config changes or the bridge restarts
-            return
-        old = {s.get("name"): s for s in self.servers}
-        servers = []
-        for row in listed if isinstance(listed, list) else []:
-            if not isinstance(row, dict) or not row.get("name"):
-                continue
-            key = f"{row.get('transport')} {row.get('target')}"
-            was = old.get(str(row["name"]), {})
-            was = was if was.get("key") == key else {}
-            servers.append({"name": str(row["name"]), "enabled": bool(row.get("enabled")), "key": key,
-                            "description": was.get("description") or "", "tools": was.get("tools") or [],
-                            "error": was.get("error"), "collected": was.get("collected")})
-        asked = [s for s in servers if s["enabled"] and (again or not s["collected"] or s["error"])]
-        await asyncio.gather(*(self.probe(args, s) for s in asked))
-        nameless = [s for s in servers if s["enabled"] and s["tools"] and not s["description"]]
-        if nameless:
-            await self.describe(app, nameless)
-        self.servers, self.stamp = servers, stamp
-        try:
-            path = self.path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".json.new")
-            temporary.write_text(json.dumps({"config": stamp, "servers": servers}, ensure_ascii=False, indent=1))
-            temporary.replace(path)
-        except OSError as e:
-            log(f"live: cannot keep the services in {self.path()}: {e}")
-        on = [s for s in servers if s["enabled"]]
-        log(f"live: services for the model's prompt, in {self.path()}: "
-            + (", ".join(s["name"] + (f" ({len(s['tools'])} tools)" if not s["error"] else " (no answer)")
-                         for s in on) or "none")
-            + (f"; off: {', '.join(s['name'] for s in servers if not s['enabled'])}" if len(on) < len(servers) else "")
-            + f"; asked {len(asked)} of them, {time.monotonic() - t0:.0f} s")
-
-    @staticmethod
-    async def probe(args, server):
-        try:
-            got = await hermes_cli(args, "mcp", "get", server["name"], "--json", "--probe")
-            probe = got.get("probe") if isinstance(got, dict) else None
-            if not probe or not probe.get("ok"):
-                raise RuntimeError(str((probe or {}).get("error") or "no answer")[:200])
-            tools = [[str(t.get("name")), str(t.get("description") or "")] for t in probe.get("tools") or []]
-            tools = [t for t in tools if chosen(t[0], got.get("tools"))]
-            if [name for name, _ in tools] != [name for name, _ in server["tools"]]:
-                server["description"] = ""  # it described other tools: Hermes is asked again
-            server["tools"], server["error"] = tools, None
-        except (OSError, ValueError, RuntimeError) as e:
-            server["error"] = str(e)[:200]  # what it gave before stays
-            log(f"live: the MCP server {server['name']} did not give its tools: {server['error']}")
-        server["collected"] = time.strftime("%Y-%m-%d %H:%M")
-
-    @staticmethod
-    async def describe(app, servers):
-        """One line on each of `servers` from Hermes, in a session of its own. Without Hermes they stay empty and
-        are asked for at the next collection."""
-        if app.hermes is None or not app.model:
-            return
-        listing = "\n\n".join(f"{s['name']} ({len(s['tools'])} tools): "
-                              + "; ".join(f"{name} ({about})" if about else name for name, about in s["tools"][:40])
-                              for s in servers)
-        body = {"model": app.model, "stream": True,
-                "messages": [{"role": "system", "content": DESCRIBE}, {"role": "user", "content": listing}]}
-        headers = {**app.hermes, "X-Hermes-Session-Id": time.strftime("keryx-services-%Y%m%d-%H%M%S"),
-                   "X-Hermes-Session-Key": app.args.session_key}
-        text = ""
-        try:
-            timeout = aiohttp.ClientTimeout(total=180, sock_connect=10)
-            async with app.session.post(f"{app.args.hermes}/chat/completions", json=body, headers=headers,
-                                        timeout=timeout) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"HTTP {resp.status} {(await resp.text())[:200]}")
-                async for raw in resp.content:
-                    line = raw.decode(errors="replace").strip()
-                    if line.startswith("data:") and line[5:].strip().startswith("{"):
-                        choices = json.loads(line[5:]).get("choices") or [{}]
-                        text += (choices[0].get("delta") or {}).get("content") or ""
-        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as e:
-            log(f"live: Hermes did not describe its services, they go by their tools: {e!r}")
-            return
-        wanted = {s["name"].lower(): s for s in servers}
-        for line in text.splitlines():
-            match = re.match(r"[\s\-*`]*([\w.\-]+)[`*]*\s*:\s*(.+)", line)
-            if match and match[1].lower() in wanted:
-                wanted[match[1].lower()]["description"] = match[2].strip(" `*")[:SERVICE_CHARS]
-
-
-services = Services()
 
 
 class LiveConversation:
@@ -385,19 +190,18 @@ class LiveConversation:
         self.forced = collections.deque()  # texts to say word for word, when it is our turn
         self.owed = False  # the model called a tool without a word: it gets a turn to say what it is doing
         self.forcing = False  # the response we asked for last says a text of ours
-        self.request = None  # the request Hermes is working on (`task` is the conversation's own, set by the Assistant)
+        self.request = None  # the agent's request under way (`task` is the conversation's own, set by the Assistant)
         self.calling = 0  # calls of MCP tools under way
-        self.asked = 0  # requests handed to Hermes in this conversation
-        self.relayed = set()  # ids of the speech items that are Hermes' answer, not the model's own words
-        self.relaying = False  # the response in progress says Hermes' words
+        self.asked = 0  # requests handed to the agent in this conversation
+        self.relayed = set()  # ids of the speech items that are the agent's answer, not the model's own words
+        self.relaying = False  # the response in progress says the agent's words
         self.thinking = None  # when the board was last asked for its thinking loop, while it may still be on
         self.said_items = []  # (item id, role) of xAI's conversation, in order, to be able to forget them
-        self.turns = []  # (who, text) as spoken, for Hermes to know what a request refers to
+        self.turns = []  # (who, text) as spoken, for the agent to know what a request refers to
         self.heard = None  # the voice ID task of the user's latest utterance, or of the wake phrase before any
         self.told = None  # (name, confidence) of the voice tag the model was told last
         self.untold = None  # a voice tag that came before the session was up
         self.mute_after = None  # seconds to mute the microphone for (0: until unmuted), once the goodbye is said
-        self.agent_prompt = pathlib.Path(self.args.live_agent_prompt).expanduser().read_text().strip()
         self.answer_due = 0.0  # until then the model's own answer to the user goes first
         self.stopped_at = None  # when the user last stopped talking, for the latency lines
         self.quiet_since = start
@@ -456,8 +260,8 @@ class LiveConversation:
 
     def instructions(self):
         """The model's prompt with its parameters and the session's earlier conversations."""
-        board = self.app.board
-        prompt = pathlib.Path(self.args.live_prompt).expanduser().read_text().strip()
+        board, agent = self.app.board, self.app.agent
+        prompt = fitted(pathlib.Path(self.args.live_prompt).expanduser().read_text().strip(), agent)
         prompt += f"\n- Now: {time.strftime('%A, %d %B %Y, %H:%M')}"
         if getattr(board, "volume", None) is not None:
             prompt += f"\n- Volume now: {board.volume} of 100"
@@ -466,7 +270,7 @@ class LiveConversation:
         prompt += f"\n- Web search of your own: {'on' if self.args.live_web_search else 'off'}"
         if self.args.live_location:
             prompt += f"\n- Where the speaker is: {self.args.live_location}"
-        if lines := services.lines(self.app):
+        if agent is not None and (lines := agent.services()):  # from what it keeps: nothing is asked at a wake
             prompt += "\n- Services connected to the agent:" + "".join(f"\n  - {line}" for line in lines)
         if own := servers.prompt():
             prompt += "\n- Services you work yourself:\n" + own
@@ -666,7 +470,7 @@ class LiveConversation:
             self.ending = reason
 
     def keryx_said(self, text):
-        """Words Keryx says in this conversation, the model's, Hermes' or said on its own (server.py): a transcript
+        """Words Keryx says in this conversation, the model's, the agent's or said on its own (server.py): a transcript
         made of them is its echo (`echo_share`)."""
         self.said.update(words(text))
 
@@ -710,7 +514,7 @@ class LiveConversation:
             if generation != self.generation:
                 continue  # cut while it waited
             if pcm is None:
-                # responses that follow one another (Hermes' sentences) are one stretch of sound on the board
+                # responses that follow one another (the agent's sentences) are one stretch of sound on the board
                 more = not self.pieces.empty() or self.response is not None or self.forced
                 if self.opened and not more:
                     await speaker.end()
@@ -749,7 +553,7 @@ class LiveConversation:
                 cut.append(item[0])
                 self.post({"type": "conversation.item.truncate", "item_id": item[0], "content_index": item[1],
                            "audio_end_ms": int(heard * 1000)})
-                log(f"cut {'Hermes' if item[0] in self.relayed else 'the model'}'s words: {heard:.1f} of "
+                log(f"cut the {'agent' if item[0] in self.relayed else 'model'}'s words: {heard:.1f} of "
                     f"{received:.1f} s heard", self)
         if dropped:
             log(f"{dropped:.1f} s dropped from the board", self)
@@ -757,20 +561,21 @@ class LiveConversation:
         return cut
 
     def cut_short(self):
-        """Stops what Keryx is saying (`cut`); whether words of Hermes' were being said, or still to be said."""
-        hermes = bool(self.forced) or (self.relaying and self.response is not None)
-        return any(item in self.relayed for item in self.cut()) or hermes
+        """Stops what Keryx is saying (`cut`); whether words of the agent's were being said, or still to be said."""
+        agents = bool(self.forced) or (self.relaying and self.response is not None)
+        return any(item in self.relayed for item in self.cut()) or agents
 
     def note(self, text):
-        """What Hermes should know with its next request: it keeps its whole answers, heard or not."""
-        log(f"note for Hermes: {text}", self)
-        self.app.notes.append(text)
+        """What the agent should know with its next request: it keeps its whole answers, heard or not."""
+        if self.app.agent is not None:
+            log(f"note for the agent: {text}", self)
+            self.app.note(text)
 
     def barge_in(self):
-        """The user cut in on what Keryx was saying. When that was Hermes' answer, the rest of it is not said, the
-        request is dropped if Hermes is still at it, and Hermes hears about it with the next request."""
+        """The user cut in on what Keryx was saying. When that was the agent's answer, the rest of it is not said,
+        the request is dropped if the agent is still at it, and the agent hears about it with the next request."""
         if self.cut_short():
-            self.drop_task("the user cut in on Hermes' answer")
+            self.drop_task("the user cut in on the agent's answer")
             self.note("[The user interrupted Keryx while your previous answer was being spoken; they may not have "
                       "heard all of it]")
 
@@ -822,7 +627,7 @@ class LiveConversation:
                 log(f"xAI → {json.dumps(event, ensure_ascii=False)[:300]}", self)
 
     def think(self, now):
-        """The board's quiet thinking loop while Hermes works and nobody is talking. Anything louder the board plays
+        """The board's quiet thinking loop while the agent works and nobody is talking. Anything louder the board plays
         stops it, so it is asked for again after every word of the model's."""
         if not self.args.thinking_sound:
             return
@@ -864,7 +669,7 @@ class LiveConversation:
     # ------------------------------------------------------------ the agent
 
     def tool(self, call):
-        """A tool call of the model's. Never waits: Hermes works in the background, and so does whatever else takes
+        """A tool call of the model's. Never waits: the agent works in the background, and so does whatever else takes
         time. What the speaker and the agent can do is in the registry (capabilities.py), where each capability also
         says which of three ways the conversation goes on around a call of it (AT_ONCE, BOARD, SLOW); this is the
         one place that applies them. The tools of the MCP servers are beside it (`service`)."""
@@ -951,14 +756,14 @@ class LiveConversation:
             self.owed = True
 
     def forget(self):
-        """A new session in the middle of a conversation: Hermes gets a new chat, and the model loses the earlier
+        """A new session in the middle of a conversation: the agent gets a new chat, and the model loses the earlier
         conversations from its prompt and this one from its context. The utterance that asked for it stays, since it
         may ask for more, and so do the voice tags (the system's items)."""
         self.drop_task("a new session")
         old = self.app.session_id
         self.app.new_session()
         self.app.touch()
-        log(f"new session on request: Hermes session {self.app.session_id} after {old}", self)
+        log(f"new session on request: session {self.app.session_id} after {old}", self)
         said = [i for i, (who, _) in enumerate(self.turns) if who == "User"]
         self.turns = self.turns[said[-1]:] if said else []
         asked = [i for i, (_, role) in enumerate(self.said_items) if role == "user"]
@@ -974,9 +779,9 @@ class LiveConversation:
         self.request = asyncio.create_task(self.ask(request, Exchange(self.asked), changed))
 
     def drop_task(self, why):
-        """Stops the request to Hermes, if one is running, and whatever of its answer was still to be said."""
+        """Stops the request to the agent, if one is running, and whatever of its answer was still to be said."""
         if self.working:
-            log(f"request {self.asked} to Hermes dropped: {why}", self)
+            log(f"request {self.asked} to the agent dropped: {why}", self)
             self.request.cancel()
         self.request = None
         self.forced.clear()
@@ -985,26 +790,26 @@ class LiveConversation:
             self.spawn(self.app.board.sound("stop", self))
 
     def context(self):
-        """The latest of what was said aloud: the request Hermes gets is the model's restatement, and Hermes' own
-        session holds only the requests before it, not the talk around them."""
+        """The latest of what was said aloud: the request the agent gets is the model's restatement, and the agent's
+        own session holds only the requests before it, not the talk around them."""
         text = "\n".join(f"{who}: {said}" for who, said in self.turns[-CONTEXT_TURNS:])[-CONTEXT_CHARS:]
         return f"[The spoken conversation so far, newest last:\n{text}]" if text else ""
 
     async def ask(self, request, exchange, changed):
-        """One request to Hermes; its answer is said sentence by sentence as it comes."""
-        log(f"--- request {exchange.number} to Hermes{' (a change)' if changed else ''}: {request!r}", self)
+        """One request to the agent; its answer is said sentence by sentence as it comes."""
+        log(f"--- request {exchange.number} to the agent{' (a change)' if changed else ''}: {request!r}", self)
         heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the request
         text = "\n".join(part for part in (self.context(), CHANGED if changed else "",
                                            f"{heard.text} {request}" if heard else request) if part)
         reply, spoken, t0 = "", "", time.monotonic()
-        stream = self.app.hermes_stream(text, exchange, self, self.agent_prompt)
+        stream = self.app.ask_agent(text, exchange, self)
         following = None  # the read of the next piece of the answer
         try:
             while True:
                 if following is None:
                     following = asyncio.ensure_future(anext(stream))
-                # Hermes keeps the stream open for seconds after its last word, and the last sentence has no next
-                # one to show that it is over: a sentence end with nothing after it for a moment is said as it is
+                # an agent may keep the stream open for seconds after its last word, and the last sentence has no
+                # next one to show that it is over: a sentence end with nothing after it for a moment is said as it is
                 tail = reply[len(spoken):]
                 ended = tail.strip() and TAIL.search(tail) and tags_closed(tail)
                 if not (await asyncio.wait({following}, timeout=TAIL_WAIT if ended else None))[0]:
@@ -1017,7 +822,7 @@ class LiveConversation:
                     break
                 following = None
                 if not reply:
-                    log(f"Hermes → first words {(time.monotonic() - t0) * 1000:.0f} ms after the request", self)
+                    log(f"the agent's first words {(time.monotonic() - t0) * 1000:.0f} ms after the request", self)
                 reply += delta
                 pending = reply[len(spoken):]
                 # the last sentence end outside a wrapping speech tag: each tag goes out whole
@@ -1026,19 +831,19 @@ class LiveConversation:
                     spoken += pending[:ends[-1].end()]
                     self.say(pending[:ends[-1].end()])
             self.say(reply[len(spoken):])
-            log(f"Hermes answered request {exchange.number} in {time.monotonic() - t0:.1f} s, "
+            log(f"the agent answered request {exchange.number} in {time.monotonic() - t0:.1f} s, "
                 f"{len(reply.strip())} chars" + ("" if reply.strip() else ": nothing to say"), self)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - the conversation goes on
-            log(f"ERROR from Hermes: {e!r}", self)
+            log(f"ERROR from the agent: {e!r}", self)
             traceback.print_exc()
             self.say("Не получилось: агент не ответил.")
         finally:
             if following is not None and not following.done():
                 following.cancel()
                 await asyncio.gather(following, return_exceptions=True)
-            await stream.aclose()  # closes the request: Hermes stops working on it
+            await stream.aclose()  # closes the request: the agent stops working on it
             self.app.touch()
 
     def say(self, text):
@@ -1169,7 +974,7 @@ class LiveConversation:
         if not text:
             return
         print(f"\n    you:   {text}\n", flush=True)
-        self.app.touch()  # a phrase: the Hermes session's idle time counts from the last one
+        self.app.touch()  # a phrase: the session's idle time counts from the last one
         self.turns.append(("User", text))
         self.heard = self.hear_voice(utterance, text, self.app.remember(self, "user", text)) or self.heard
         phrases = self.app.stop_phrases
@@ -1188,7 +993,8 @@ class LiveConversation:
         self.answer_due = 0.0
         after = f" {(time.monotonic() - self.stopped_at) * 1000:.0f} ms after the user stopped" \
             if self.stopped_at and not self.relaying else ""
-        log(f"xAI → response {self.response[:8]}{' (Hermes words)' if self.relaying else ''}{after}", self)
+        whose = " (the agent's words)" if self.relaying else ""
+        log(f"xAI → response {self.response[:8]}{whose}{after}", self)
 
     def on_audio(self, event):
         pcm = base64.b64decode(event.get("delta") or event.get("audio") or "")
@@ -1289,7 +1095,8 @@ class LiveConversation:
         over = [u for u in heard if u["over"]]
         echo = [u for u in over if not u["text"] or (u.get("echo") or 0) >= 0.6]
         seconds = sum(len(pcm) for pcm in self.sent) / 2 / STT_RATE
-        log(f"=== conversation {self.number} over: {self.asked} requests to Hermes; xAI heard speech {len(heard)} "
+        asked = f"{self.asked} requests to the agent; " if self.app.agent is not None else ""
+        log(f"=== conversation {self.number} over: {asked}xAI heard speech {len(heard)} "
             f"times, {len(over)} of them over Keryx, {len(echo)} of those look like its own echo (no words, or "
             f"mostly Keryx's own); {seconds:.1f} s of audio to xAI; say \"Hey Keryx\" to start another", self)
         for u in over:

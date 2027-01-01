@@ -1,13 +1,16 @@
 # Keryx bridge
 
-The service between the Keryx board and [Hermes](https://github.com/NousResearch/hermes-agent). The board keeps a
+The service between the Keryx board and an agent, which today is
+[Hermes](https://github.com/NousResearch/hermes-agent). The board keeps a
 WebSocket to the bridge; after "Hey Keryx" it streams the microphone there. The bridge gives the conversation to
 xAI's realtime voice model: it hears the room and answers in its own voice, hands what needs an action or the user's
-data to Hermes through Hermes' OpenAI-compatible API, and says Hermes' answer; the bridge streams its speech back to
-the board. A conversation goes on without the wake word until a few seconds of silence, and talking over Keryx stops
-it; the board's stop button (a press on its knob) ends the conversation at once.
+data to the agent (Hermes, through its OpenAI-compatible API), and says the agent's answer; the bridge streams its
+speech back to the board. A conversation goes on without the wake word until a few seconds of silence, and talking
+over Keryx stops it; the board's stop button (a press on its knob) ends the conversation at once.
 
-It runs anywhere on the board's network: next to Hermes (a Raspberry Pi, say) or on another machine.
+The agent is an extension ([The agent](#the-agent)): without one the speaker still talks, looks things up, works its
+own controls, the MCP servers you give it and the music. The bridge runs anywhere on the board's network: next to
+Hermes (a Raspberry Pi, say) or on another machine; the two only speak over the network.
 
 ## What you need
 
@@ -15,12 +18,10 @@ It runs anywhere on the board's network: next to Hermes (a Raspberry Pi, say) or
 - An [xAI API key](https://console.x.ai). Conversations run on it, billed by the minute, unless the bridge is
   signed in to an xAI subscription (SuperGrok or X Premium+, see [Signing in to xAI](#signing-in-to-xai)): then the
   key is what they fall back on. What Keryx says outside a conversation and the wake check always use the key.
-- Hermes with its API server on: `API_SERVER_ENABLED=true` and an `API_SERVER_KEY` in `~/.hermes/.env`, and
-  `API_SERVER_HOST=0.0.0.0` if the bridge runs on another machine.
-  To talk to another Hermes agent (profile) than the default one — say a `keryx` profile with a faster model and
-  fewer tools — give that profile an `API_SERVER_KEY` of its own in `~/.hermes/profiles/<profile>/.env` and point
-  the bridge at its prefix on the same listener: `HERMES_URL=http://<host>:8642/p/<profile>/v1` with that key as
-  `HERMES_API_KEY` (Hermes' `gateway.multiplex_profiles`; the default agent's key is refused there).
+- For a speaker with an agent: Hermes with its API server on, `API_SERVER_ENABLED=true` and an `API_SERVER_KEY` in
+  `~/.hermes/.env`, and `API_SERVER_HOST=0.0.0.0` if the bridge runs on another machine. Without Hermes, leave
+  `HERMES_API_KEY` and `HERMES_URL` unset: the speaker works without an agent. [The agent](#the-agent) has both,
+  and how to talk to another Hermes profile than the default one.
 - Python 3.11 or newer; systemd for running it as a service (Linux).
 
 ## Quick start
@@ -32,7 +33,8 @@ git clone https://github.com/Flopsstuff/keryx.git && cd keryx
 ./setup.sh
 ```
 
-It installs the bridge and its service, asks for the xAI and Hermes keys, flashes the board with the release in
+It installs the bridge and its service, asks for the xAI key and for Hermes' (none: a speaker without an agent),
+flashes the board with the release in
 `firmware/release/` and pairs it (asks for the Wi-Fi). `--no-flash` skips flashing, `--no-service` the systemd
 service, `--port` names the board's serial port. The sections below are the same steps one by one. To have the
 conversations run on an xAI subscription instead of the key, sign the bridge in afterwards:
@@ -54,7 +56,7 @@ file](#the-settings-file) `keryx.toml` from `keryx.toml.example`, and installs t
 `keryx-bridge`. Neither file is touched once it is there. Fill in the keys:
 
 ```bash
-$EDITOR ~/.config/keryx/bridge.env     # XAI_API_KEY, HERMES_API_KEY, HERMES_URL if Hermes is elsewhere
+$EDITOR ~/.config/keryx/bridge.env     # XAI_API_KEY; for Hermes: HERMES_API_KEY, and HERMES_URL if it is elsewhere
 bridge/install.sh                      # again: checks the settings and starts the service
 ```
 
@@ -106,11 +108,11 @@ or a firewall shows up right there.
 
 | Command | |
 |---|---|
-| `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. At boot it waits for Hermes to answer (the service starts before Wi-Fi and Hermes are up); a wrong key or URL still stops it |
-| `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech; then [the settings file](#the-settings-file): the MCP servers it names, each asked for its tools, and the clients of the bridge's own MCP server, by name; then the [music](#music): the providers that are on, what each can do on this machine, and whether Spotify takes the app's keys |
+| `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. It serves the board at once and looks for [the agent](#the-agent) beside that: an agent that is away, or a wrong key or address for it, is said in the log and stops nothing |
+| `keryx-bridge check` | settings, the prompts, voice ID, [the agent](#the-agent) (which one is on and why, whether it answers; no agent, or one that is away, fails nothing, a wrong key or address does) and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech; then [the settings file](#the-settings-file): the MCP servers it names, each asked for its tools, and the clients of the bridge's own MCP server, by name; then the [music](#music): the providers that are on, what each can do on this machine, and whether Spotify takes the app's keys |
 | `keryx-bridge xai login\|status\|logout\|secret` | the bridge's own sign-in to the xAI subscription (see [Signing in to xAI](#signing-in-to-xai)) |
 | `keryx-bridge phrases [--refresh]` | record and list what the speaker says when a conversation cannot start (see [When a conversation cannot start](#when-a-conversation-cannot-start)) |
-| `keryx-bridge services [--refresh]` | the services the voice model is told Hermes has, collected into a file once |
+| `keryx-bridge services [--refresh]` | the services the voice model is told the agent has, from the file they are kept in; `--refresh` asks the agent for them anew ([The agent](#the-agent)) |
 | `keryx-bridge spotify login\|status\|logout\|search\|playlists\|saved\|items` | the bridge's own read-only client of Spotify's Web API (`keryx_bridge/spotify_web.py`; `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`), which the music provider `spotify` finds music with: the sign-in for the user's library, and what search and the library answer without a bridge running (see [Spotify](#spotify)) |
 | `keryx-bridge pair` | configure the board on USB, see above |
 | `keryx-bridge status` | what the running bridge knows: board connected, firmware, volume |
@@ -133,8 +135,8 @@ tools of [the bridge's own MCP server](#the-speaker-as-an-mcp-server), from any 
 its own functions; all three reach the same code.
 
 Logs: `journalctl --user -u keryx-bridge -f`. Every line has the wall clock and, inside a conversation, the
-milliseconds since its wake word: what xAI heard and said, the model's tool calls, every request to Hermes with its
-tool calls and first words, playback and interruptions.
+milliseconds since its wake word: what xAI heard and said, the model's tool calls, every request to the agent with
+its tool calls and first words, playback and interruptions.
 
 ## Settings worth knowing
 
@@ -154,12 +156,13 @@ tool calls and first words, playback and interruptions.
   when it changes.
   `KERYX_STOP_PHRASES_PATH` (or `--stop-phrases FILE`) points at another file, `--no-stop-phrases` turns them off.
   Hermes gets a note with the next request.
-- `KERYX_SESSION_TIMEOUT` — how long Hermes remembers the conversation (`30m`). Hermes keeps the history in one of
-  its sessions (`X-Hermes-Session-Id` `keryx-<date>-<time>`, memory scope `X-Hermes-Session-Key: keryx`): a wake
-  word within this time of the last phrase, the user's or Keryx's, continues it; a later one starts a new session,
-  a new chat. It is time without talk: the wake word itself is not a phrase, so one that nobody follows up, or that
-  was noise, does not keep a session going. The bridge remembers the session in
-  `~/.local/state/keryx/session.json`, so a restart does not lose it.
+- `KERYX_SESSION_TIMEOUT` — how long the session lasts without talk (`30m`): a wake word within this time of the
+  last phrase, the user's or Keryx's, continues it; a later one starts a new session. The session is the bridge's
+  own, with an agent or without: the voice model's memory of the earlier conversations goes with it, and Hermes
+  keeps its history under it, as one of its sessions (`X-Hermes-Session-Id` `keryx-<date>-<time>`, memory scope
+  `X-Hermes-Session-Key: keryx`), so a new session is a new chat there. It is time without talk: the wake word
+  itself is not a phrase, so one that nobody follows up, or that was noise, does not keep a session going. The
+  bridge remembers the session in `~/.local/state/keryx/session.json`, so a restart does not lose it.
 - `keryx-bridge run` options, also usable in the service's `ExecStart`: `--follow-up`, `--session-timeout`,
   `--gain` (dB on Keryx's speech, −6), `--no-barge-in`, `--save [DIR]` (keeps what went to xAI of every
   conversation as WAV, default `recordings/bridge`), and those of [the conversation](#the-conversation).
@@ -299,6 +302,90 @@ user says it is over, labelling a false wake, speaking on its own at a low volum
 [Music](#music), "Hermes". The "Device status" lines the bridge adds to every request tell only the speaker's state;
 the shell scripts at the repository's root stay for people, and Hermes is no longer told of them.
 
+## The agent
+
+The voice model holds the conversation; what it cannot do itself (an action, the user's accounts and data, memory
+from one day to the next) it hands to an agent. The agent is an extension of the bridge: a Python module behind an
+interface (`keryx_bridge/agents/`, whose `__init__.py` says what an agent has to do), and Hermes is the one there
+is (`agents/hermes.py`). Which agent is on is said in [the settings file](#the-settings-file), and read when the
+bridge starts:
+
+```toml
+[agent]
+kind = "hermes"        # or "none": a speaker without an agent
+```
+
+Without that table the agent is Hermes when `bridge.env` has `HERMES_URL` or `HERMES_API_KEY`, and none when it has
+neither. So an installation from before this table goes on with Hermes and no file edited, and a bridge that was
+given only an xAI key is a speaker without an agent. When the bridge starts, the log says which it is and why
+(`agent: Hermes (…)`, `agent: none (…)`), and so does `keryx-bridge check`.
+
+**Hermes.** `HERMES_URL` is its API server (`http://127.0.0.1:8642/v1` without the setting) and `HERMES_API_KEY` the
+`API_SERVER_KEY` of Hermes' `.env`. To talk to another Hermes agent (profile) than the default one — say a `keryx`
+profile with a faster model and fewer tools — give that profile an `API_SERVER_KEY` of its own in
+`~/.hermes/profiles/<profile>/.env` and point the bridge at its prefix on the same listener:
+`HERMES_URL=http://<host>:8642/p/<profile>/v1` with that key as `HERMES_API_KEY` (Hermes'
+`gateway.multiplex_profiles`; the default agent's key is refused there).
+
+The bridge and Hermes may run on different machines. There are two links between them and no third: the bridge calls
+Hermes' API (`GET /models`, `POST /chat/completions`), and Hermes calls [the bridge's own MCP
+server](#the-speaker-as-an-mcp-server) to work the speaker. The bridge runs no command of Hermes', reads no file of
+its and knows no path on its disk.
+
+**Without an agent** the voice model is not offered `ask_agent`, `steer_agent` and `cancel_agent`, and its prompt
+leaves out every passage about an agent (in `prompts/live.md` they stand between marker lines, `<!-- with an agent
+-->` … `<!-- either way -->`, and what is said in their place after `<!-- without an agent -->`; the marker lines
+never reach the model). Everything else is the same: it talks, searches the web, works the speaker (volume,
+microphone, a false wake, the end of the conversation), calls the tools of the [MCP servers for the voice
+model](#mcp-servers-for-the-voice-model), works the [music](#music), and remembers the session's earlier
+conversations. Asked for what only an agent could do (a timer, a reminder, a message, the calendar, remembering
+something for good) it says in a sentence that it cannot. `say.sh`, the announcements and the bridge's own MCP server
+work as with an agent; nothing is noted down for an agent that is not there.
+
+**With the agent away** the speaker works too. The bridge does not wait for the agent when it starts (the service
+starts at boot, before Wi-Fi and Hermes are up): it serves the board at once and looks for the agent beside that,
+every 2 seconds while it does not answer. The voice model keeps the agent's tools; a request made meanwhile is tried
+all the same, and when it fails the speaker says so («Не получилось: агент не ответил»), as after any failed
+request. The log says what is wrong once, in words, and when the agent is back:
+
+```
+agent: Hermes does not answer at http://127.0.0.1:8642/v1 (ClientConnectorError: …): is it running there with its
+       API server on (API_SERVER_ENABLED=true), and is HERMES_URL its address? The speaker works without it
+       meanwhile, and the bridge goes on trying
+Hermes is up after 31 s of waiting
+agent: Hermes at http://127.0.0.1:8642/v1, model 'hermes-agent' (19 ms)
+```
+
+A key Hermes does not take, or an address that is not its API server, is said in the same way (`agent: Hermes at …
+does not take the key (HTTP 401): HERMES_API_KEY in … has to be the API_SERVER_KEY of Hermes' own .env`) and stops
+nothing either; the bridge then asks again every 30 seconds. `keryx-bridge check` tells the three cases apart: no
+agent is on, the agent answers, or it is on and away (none of which fails the check), and fails on a wrong key or
+address. `GET /keryx/status` has `"agent"` and `"agent_up"`.
+
+**What the agent can do.** The voice model's prompt lists the services connected to Hermes (its MCP servers), each
+with a line on what it is for and the names of a few of its tools, so that it knows a service when the user names
+one. They are learned over Hermes' API alone: one request, in a session of its own (`keryx-services-<date>-<time>`),
+asks Hermes to list them as JSON, from the tools it has. That takes Hermes some ten seconds, so it is never done
+when a conversation starts. The answer is kept in `~/.local/state/keryx/services.json`, and a conversation only reads
+that file (again when it has changed, without a restart):
+
+- Hermes is asked when the file is not there, in the background, once the bridge has reached it; and again only
+  when you run `keryx-bridge services --refresh`, which you do after connecting a service to Hermes or taking one
+  away. `keryx-bridge services` prints the lines as the voice model gets them.
+- A description that stands in the file is never replaced, so one you wrote by hand stays for as long as Hermes
+  still lists the service; empty it to get Hermes' own at the next refresh. The names of the tools are Hermes'
+  each time.
+- An answer that is not the list that was asked for changes nothing: the file and the lines stay as they were, and
+  the log and the command say so.
+- The bridge's own MCP server, which Hermes has as the service `keryx`, is left out of the lines: those are the
+  voice model's own tools.
+- A file written before the services were learned this way is read as it is.
+
+**Another agent** is a module in `keryx_bridge/agents/` with a subclass of `Agent`, listed in `KNOWN` there: it says
+whether it can be reached, takes a request (the text, the session's id, the notes, the speaker's state as lines)
+and gives the answer as a stream of text, and may tell what it can do. The session, its phrases and the notes stay
+the bridge's.
+
 ## The settings file
 
 `~/.config/keryx/keryx.toml` says what is joined to the bridge. `bridge.env` keeps the bridge's own options and
@@ -311,7 +398,7 @@ another place.
 |---|---|
 | `[mcp.<name>]` | an MCP server whose tools the voice model calls itself: [MCP servers for the voice model](#mcp-servers-for-the-voice-model) |
 | `[clients.<name>]` | who may use the bridge's own MCP server, with `token_env`: [The speaker as an MCP server](#the-speaker-as-an-mcp-server) |
-| `[agent]` | `kind = "hermes"`: which agent the voice model hands its work to. Read and kept, not acted on yet |
+| `[agent]` | `kind = "hermes"` or `"none"`: which agent the voice model hands its work to, if any ([The agent](#the-agent)). Read when the bridge starts |
 | `[music]` | `providers = ["spotify", "mpris"]`: the [music](#music) providers that are on, in order of preference; without the key, every provider that can work on this machine |
 
 The bridge reads the file again whenever it changes, without a restart: a new MCP server is there from the next
@@ -327,7 +414,8 @@ The conversation is held by one full-duplex voice model, xAI's Voice Agent API (
 board's microphone goes up and the model's speech comes down over one WebSocket for the whole conversation. The
 model hears the room while it talks, decides itself when a turn is over or the user interrupts (the bridge then
 stops the board and tells the model how much of its answer was heard), and answers small talk and general questions
-in its own voice, about half a second after the user stops. Hermes only does the work:
+in its own voice, about half a second after the user stops. [The agent](#the-agent), Hermes, only does the work
+(without an agent the model has no tools for it, and says what it cannot do):
 
 - Simple current facts (the weather, the news, a result, a rate) the model looks up itself with xAI's `web_search`,
   in two or three seconds instead of a round trip through Hermes. xAI runs the search within the answer and sends no
@@ -336,8 +424,8 @@ in its own voice, about half a second after the user stops. Hermes only does the
   subscription; xAI's API price is $5 per 1000 searches, and whether a subscription is charged is not documented.
 - Tools of [MCP servers](#mcp-servers-for-the-voice-model) you name in the settings file the model calls itself,
   through the bridge: the lights, say, in a fraction of a second.
-- Anything else that needs an action or the user's data the model hands to Hermes with three tools.
-  `ask_agent` starts a task: a request to Hermes in the bridge's Hermes session, with the latest of the spoken
+- Anything else that needs an action or the user's data the model hands to the agent with three tools.
+  `ask_agent` starts a task: a request to Hermes in the bridge's session, with the latest of the spoken
   conversation and the voice ID tag in front of it. `steer_agent` changes the task under
   way (that request is dropped and a new one carries the change; with none under way the change starts a task of
   its own), `cancel_agent` stops it. After a call the bridge did not carry out the model gets a turn to put it
@@ -351,21 +439,16 @@ in its own voice, about half a second after the user stops. Hermes only does the
   or heard, with who said it, is kept in `~/.local/state/keryx/history.json`, and the conversations before the
   present one go into the prompt (the newest 6000 characters, each conversation under when it was). The model then
   goes on from them and answers "what did you tell me about …?" itself. It lasts exactly as long as Hermes' chat:
-  when a wake word starts a new Hermes session (`KERYX_SESSION_TIMEOUT` without talk), the history starts empty
+  when a wake word starts a new session (`KERYX_SESSION_TIMEOUT` without talk), the history starts empty
   too. What `say.sh` and the announcements said is kept as well.
 - "Начни новую сессию" (`new_session`) does the same at once, in the middle of a conversation: Hermes gets a new
   chat, the kept phrases are deleted, and so is what was said so far from xAI's own context; a task under way is
   stopped. Hermes' long-term memory stays.
-- The model's prompt lists the services connected to Hermes: the MCP servers switched on in its profile, each with
-  a line on what it is for and the names of some of its tools. The model then knows a service when the user names
-  it or asks for what it does ("check my notes", "turn the light off") and hands the request over, and can say what
-  it is connected to. Nothing is asked when a conversation starts: the list is collected once into
-  `~/.local/state/keryx/services.json` and read from there. Collecting uses Hermes' own CLI (`hermes mcp list`,
-  `hermes mcp get --probe`, seconds per server) and one request to Hermes, in a session of its own, for the line on
-  each. It runs again in the background when the profile's `config.yaml` has changed, and then asks only the
-  servers that are new or changed; the conversation that noticed the change still has the old list.
-  `keryx-bridge services` prints what the prompt gets, `keryx-bridge services --refresh` asks every server anew. A
-  description can be changed by hand in the file; it is kept while the server's entry in Hermes stays the same.
+- The model's prompt lists the services connected to Hermes, its MCP servers, each with a line on what it is for
+  and the names of some of its tools. The model then knows a service when the user names it or asks for what it
+  does ("check my notes", "turn the light off") and hands the request over, and can say what it is connected to.
+  Nothing is asked when a conversation starts: the list is read from `~/.local/state/keryx/services.json`, which
+  Hermes is asked for once, over its API ([The agent](#the-agent), "What the agent can do").
 - Hermes' answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
   model's voice, speech tags included. While Hermes works the board plays its thinking loop and the model goes on
   talking. Interrupting Hermes' answer drops the rest of it, and Hermes hears about that with the next request.
@@ -415,7 +498,6 @@ server.
 | `--no-barge-in` | talking over Keryx does not stop the board: what xAI has sent of the answer is played out (xAI itself still stops writing it) |
 | `--live-prompt` (`KERYX_LIVE_PROMPT_PATH`) | the model's instructions |
 | `--live-agent-prompt` (`KERYX_LIVE_AGENT_PROMPT_PATH`) | Hermes' system prompt |
-| `--live-hermes` (`KERYX_LIVE_HERMES`), `--live-hermes-home` (`KERYX_LIVE_HERMES_HOME`) | the Hermes checkout and home whose command line tells what services Hermes has (above); default `~/.hermes/hermes-agent` and the profile named in `HERMES_URL` |
 
 What the log shows: `xAI → speech started` (`OVER KERYX` when it was talking, with the microphone level), `xAI →
 heard …` with the share of the words that Keryx itself had said, the time from the end of the user's speech to the
@@ -837,8 +919,10 @@ On the bridge's port, with the board's token, `Authorization: Bearer <KERYX_BRID
 [the MCP server](#the-speaker-as-an-mcp-server) is refused here, as the board's is there):
 
 - `GET /keryx/status` — `{"connected": …, "id": …, "firmware": …, "volume": …, "muted": …, "muted_until": …,
-  "conversation": …, "music": true|false, "now_playing": {…}, "hermes_session": …, "hermes_idle_s": …}`
-  (`now_playing`: what plays, see [Music](#music))
+  "conversation": …, "music": true|false, "now_playing": {…}, "session": …, "session_idle_s": …, "agent": …,
+  "agent_up": …}` (`now_playing`: what plays, see [Music](#music); `session`: the session's id, and for how long
+  nothing was said in it; `agent`: the agent's name, `null` without one, and whether it answered when it was last
+  asked)
 - `POST /keryx/volume` with `{"value": 0..100}` or `{"delta": n}` — answers with the volume the board reports back
 - `POST /keryx/say` with `{"text": "…"}` and optionally `{"volume": 0..100}` or `{"volume_delta": ±n}` (from the
   board's volume) — says it on the board and answers

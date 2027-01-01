@@ -55,7 +55,8 @@ music_library, play_music, music_control and get_queue (each where a music provi
 now_playing, mute_music and music_settings (where music plays from this machine to the board).
 
 HTTP control on the same port, with the board's token as `Authorization: Bearer …`: GET <path>/status (with "music",
-whether any plays, and "now_playing", what it is as far as that is known: music.py);
+whether any plays, and "now_playing", what it is as far as that is known: music.py; "session", the session's id, and
+"agent", the agent's name or null, with "agent_up", whether it answered when it was last asked);
 POST <path>/volume with {"value": 0..100} or {"delta": n}, which answers with the volume the board reports back;
 POST <path>/say with {"text": "…"} and optionally {"volume": 0..100} or {"volume_delta": ±n}, which says it on the
 board (at that volume, or that far from the board's, on the board's scale) and answers once it has been played;
@@ -82,8 +83,8 @@ id is given).
 
 With KERYX_NTFY_URL set the bridge also says the messages of an ntfy topic (announce.py).
 
-The bridge checks the board's token against the KERYX_BRIDGE_TOKEN setting. The Assistant, Hermes and the options are
-in voice.py, the conversation in live.py.
+The bridge checks the board's token against the KERYX_BRIDGE_TOKEN setting. The Assistant and the options are in
+voice.py, the conversation in live.py, the agent in the package `agents`.
 """
 
 import asyncio
@@ -112,8 +113,8 @@ from .wakelog import LABELS, WakeLog
 
 KEEP_S = 120  # seconds of the board's microphone kept: a conversation's stream to xAI, voice ID, the wake check
 REPO = PACKAGE.parents[1]
-# where the bridge lives, so that Hermes can look into it or change it when asked. Hermes may run on another
-# machine, where these paths are not its own: the lines say whose they are. What Hermes does to the speaker it does
+# where the bridge lives, so that the agent can look into it or change it when asked. The agent may run on another
+# machine, where these paths are not its own: the lines say whose they are. What it does to the speaker it does
 # with the tools of the bridge's MCP server (mcpserver.py), not with anything on this machine
 BRIDGE_LINES = [
     f"bridge code: {REPO} on the machine the bridge runs on (a git checkout of the Keryx repository: the bridge is "
@@ -198,8 +199,9 @@ class Link:
             log("board ← listen_stop", conversation)
 
     def status(self):
-        """Lines for the "Device status" section of Hermes' prompt: the board's state and where the bridge lives.
-        The state only: what Hermes can do to the speaker are the tools of the bridge's MCP server."""
+        """The speaker's state as lines for the agent (voice.py's Assistant.status hands them over, and the agent
+        module puts them into its prompt): the board's state and where the bridge lives. The state only: what an
+        agent can do to the speaker are the tools of the bridge's MCP server."""
         lines = []
         if self.ws is None:
             lines.append("board: not connected")
@@ -442,7 +444,7 @@ class Bridge:
 
     async def state(self):
         """What the speaker is doing now, with nothing in it that names the board or the session: the
-        `speaker_status` capability. GET <path>/status adds the board's id and the Hermes session to it."""
+        `speaker_status` capability. GET <path>/status adds the board's id, the session and the agent to it."""
         return {"connected": self.link.ws is not None, "firmware": self.link.firmware, "volume": self.link.volume,
                 "muted": self.link.muted, "muted_until": self.link.muted_until,
                 "conversation": not self.assistant.idle(), "music": self.music.sounding,
@@ -452,9 +454,11 @@ class Bridge:
         if not self.authorized(request):
             return web.json_response({"error": "bad token"}, status=401)
         state = await self.state()
+        agent = self.assistant.agent
         return web.json_response({"connected": state.pop("connected"), "id": self.link.id, **state,
-                                  "hermes_session": self.assistant.session_id,
-                                  "hermes_idle_s": round(time.time() - self.assistant.last_active)})
+                                  "session": self.assistant.session_id,
+                                  "session_idle_s": round(time.time() - self.assistant.last_active),
+                                  "agent": agent.label if agent else None, "agent_up": agent.up if agent else None})
 
     async def http_volume(self, request):
         """POST {"value": 0..100} or {"delta": ±n}; answers with the volume the board then reports."""
@@ -725,7 +729,7 @@ class Bridge:
 
     async def http_end(self, request):
         """POST, optionally {"now": true}: ends the conversation, once the answer in progress has been played or at
-        once. Answers right away: Hermes calls it in the middle of the answer it waits for."""
+        once. Answers right away: an agent calls it in the middle of the answer it waits for."""
         if not self.authorized(request):
             return web.json_response({"error": "bad token"}, status=401)
         try:
@@ -784,7 +788,7 @@ class Bridge:
         `volume` (0..100, the board's scale) says it at that volume instead of the board's: below the board's volume
         the bridge turns the speech down itself, so the board's volume and its ring stay as they are; above it the
         board's volume goes up for the phrase and back afterwards. `from_agent`: a message of the ntfy topic
-        (announce.py), which Hermes is told is not the user's or its own."""
+        (announce.py), which the bridge's agent is told is not the user's or its own."""
         async with self.say_lock:
             for _ in range(600):  # let an answer in progress finish first, up to 2 minutes
                 conv = None if self.assistant.idle() else self.assistant.conversation
@@ -816,7 +820,7 @@ class Bridge:
             finally:
                 if restore is not None:
                     await self.link.set_volume({"value": restore})
-            # Hermes hears about it with the next request: a follow-up like "what did you say?" then has its answer
+            # the agent hears about it with the next request: a follow-up like "what did you say?" then has its answer
             self.assistant.said_on_own(text, from_agent)
             log(f"say: done, {audio / 2 / self.speaker.rate:.1f} s", conv)
             return audio / 2 / self.speaker.rate
@@ -897,7 +901,7 @@ def add_server_arguments(parser):
 async def serve(args):
     async with aiohttp.ClientSession() as session:
         bridge = Bridge(args, session)
-        await bridge.assistant.connect(wait=True)
+        bridge.assistant.start()  # the agent is looked for beside all this: the board is served whether it is there
         app = web.Application()
         app.router.add_get(args.path, bridge.handle)
         app.router.add_get(args.path + "/status", bridge.http_status)
@@ -931,4 +935,5 @@ async def serve(args):
         finally:
             announcer.cancel()
             music.cancel()
+            bridge.assistant.stop()
             await runner.cleanup()

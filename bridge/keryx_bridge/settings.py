@@ -2,7 +2,8 @@
 
 The bridge's own options and its secrets are in bridge.env (voice.py). This file lists the parts that are joined to
 it: the MCP servers whose tools the voice model calls (mcp.py), the clients that may use the bridge's own MCP server
-(mcpserver.py), which music providers are on (music.py), and, for a step to come, which agent. It sits beside the config
+(mcpserver.py), which music providers are on (music.py), and which agent the voice model hands work to (the package
+`agents`). It sits beside the config
 file (~/.config/keryx/keryx.toml on an installed bridge, beside the repository's .env in a development checkout), or
 where KERYX_SETTINGS says:
 
@@ -17,8 +18,9 @@ where KERYX_SETTINGS says:
     [clients.hermes]                           who may use the bridge's own MCP server, by name
     token_env = "KERYX_CLIENT_HERMES_TOKEN"    the setting (bridge.env) with the token it sends
 
-    [agent]                                    kept, not acted on yet
-    kind = "hermes"
+    [agent]                                    whom the voice model hands the work it cannot do itself
+    kind = "hermes"                            or "none": a speaker without an agent. Without the table: the agent
+                                               bridge.env has settings of, else none. Read when the bridge starts
 
     [music]
     providers = ["spotify", "mpris"]           the music providers that are on (the package providers), in order of
