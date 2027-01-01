@@ -429,13 +429,14 @@ def redirected(text, state):
     """The code out of the address Spotify sent the browser to, or out of that address's query alone."""
     text = str(text).strip()
     query = parse_qs(urlsplit(text).query if re.match(r"\w+://", text) else text.partition("?")[2] or text)
-    if error := query.get("error"):
-        raise SpotifyError(f"Spotify did not sign in: {clip(error[0], 80)}", reason="denied")
-    if not query.get("code"):
+    error = query.get("error")
+    if not error and not query.get("code"):
         raise SpotifyError("there is no code in that: paste the whole address the browser was sent to, "
                            f"{redirect_uri()}?code=…")
-    if query.get("state", [""])[0] != state:
+    if query.get("state", [""])[0] != state:  # before a refusal too: one that is not this sign-in's does not end it
         raise SpotifyError("that address belongs to another sign-in: open the address printed above again")
+    if error:
+        raise SpotifyError(f"Spotify did not sign in: {clip(error[0], 80)}", reason="denied")
     return query["code"][0]
 
 
