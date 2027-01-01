@@ -136,7 +136,16 @@ tool calls and first words, playback and interruptions.
 - `KERYX_LIVE_PROMPT_PATH`, `KERYX_LIVE_AGENT_PROMPT_PATH` — your own prompts instead of the bundled ones, for the
   voice model and for Hermes (see [The conversation](#the-conversation)).
 - `KERYX_FOLLOW_UP` — seconds of silence after an answer that end a conversation (7); after that it takes the wake
-  word again. Sooner, say that it is over ("спасибо, это всё"): the voice model says goodbye and ends it.
+  word again. Sooner, say a stop phrase, or just that it is over ("спасибо, это всё"): the voice model then says
+  goodbye and ends it.
+- Stop phrases — saying one of them as a whole utterance ends the conversation at once, on the bridge, without
+  the voice model or Hermes: "Arrivederci", "Всё, пока", "Отбой", "Fuck off", "Иди нахер" (after "Hey Keryx" too,
+  and while Keryx is talking: what it is saying is cut). They are in
+  [`keryx_bridge/stop_phrases.txt`](keryx_bridge/stop_phrases.txt), one per line, with every
+  spelling speech recognition uses; case, punctuation and ё/е do not matter, and the bridge reads the file again
+  when it changes.
+  `KERYX_STOP_PHRASES_PATH` (or `--stop-phrases FILE`) points at another file, `--no-stop-phrases` turns them off.
+  Hermes gets a note with the next request.
 - `KERYX_SESSION_TIMEOUT` — how long Hermes remembers the conversation (`30m`). Hermes keeps the history in one of
   its sessions (`X-Hermes-Session-Id` `keryx-<date>-<time>`, memory scope `X-Hermes-Session-Key: keryx`): a wake
   word within this time of the last phrase, the user's or Keryx's, continues it; a later one starts a new session,
@@ -264,9 +273,9 @@ in its own voice, about half a second after the user stops. Hermes only does the
   `play_music` plays a Spotify URI on the speaker or queues a track (the URI it gets from Spotify's search, a tool
   of an MCP server); `mute_music` silences the music while it goes on, which is neither a pause nor the microphone's
   mute.
-- A conversation ends on silence (`KERYX_FOLLOW_UP`), the end command, the stop button or a false wake, and the
-  model ends it itself after a goodbye (`end_conversation`), so "спасибо, это всё" or "пока" is how to end one by
-  voice.
+- A conversation ends as usual (silence, a stop phrase, the end command, the stop button, a false wake), and the
+  model ends it itself after a goodbye (`end_conversation`). A stop phrase is the bridge's own and acts at once;
+  a goodbye in other words ("спасибо, это всё") ends it when the model has said its own.
 - When the session with xAI cannot start, the speaker says why with a phrase recorded in advance (see
   [When a conversation cannot start](#when-a-conversation-cannot-start)).
 

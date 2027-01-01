@@ -605,8 +605,8 @@ class Bridge:
     async def check_wake(self, pcm, wake_id, received, target, following):
         """The second opinion (wakecheck.py): xAI transcribes the clip twice, as it is and with the microphone's
         moment after it, where the end of "Keryx" is. With the wake phrase in neither, the conversation this wake
-        started (target, or else the one numbered `following` if it began within 3 s of the clip) ends at once, as
-        on the end command. Never another one, and any failure leaves the conversation alone."""
+        started (target, or else the one numbered `following` if it began within 3 s of the clip) ends as on a stop
+        phrase. Never another one, and any failure leaves the conversation alone."""
         t0 = time.monotonic()
         alone = asyncio.create_task(self.wake_transcript(pcm))
         tail = await self.wake_tail(received)

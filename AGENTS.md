@@ -156,10 +156,12 @@ kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py`
 Behaviours that span several functions and are easy to break:
 - the conversation is held by xAI's realtime voice model (`wss://api.x.ai/v1/realtime`) over one WebSocket, full
   duplex, open from the wake word until `--follow-up` seconds of silence (`KERYX_FOLLOW_UP`, 7), so follow-ups need
-  no wake word and talking over Keryx interrupts it; it ends sooner when the model ends it after a goodbye
-  (`end_conversation`), on the end command (`end.sh`, `POST /keryx/end`), the stop button, a false wake, or when the
-  board stops streaming. There is no other mode: the chained pipeline (speech-to-text → Hermes → text-to-speech,
-  with its echo filter and stop phrases) was removed. Mind the names when adding to `LiveConversation`: `playing()`
+  no wake word and talking over Keryx interrupts it; it ends sooner on a stop phrase
+  (`keryx_bridge/stop_phrases.txt`, a whole utterance, checked on the bridge against xAI's transcript of it, without
+  the model or Hermes: Keryx stops at once), when the model ends it after a goodbye (`end_conversation`), on the end
+  command (`end.sh`, `POST /keryx/end`), the stop button, a false wake, or when the board stops streaming. There is
+  no other mode: the chained pipeline (speech-to-text → Hermes → text-to-speech, with its echo filter) was removed.
+  Mind the names when adding to `LiveConversation`: `playing()`
   tells whether Keryx's own speech is coming out of the speaker, and a new method of that name once silently took
   its place;
 - the session is opened with a short-lived client secret that the bridge mints itself for every conversation

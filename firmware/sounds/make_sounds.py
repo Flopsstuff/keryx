@@ -4,7 +4,7 @@
     afplay candidates/wake_a.wav       # or open the folder in Finder and use Quick Look
     python make_sounds.py --export     # CHOSEN into ../keryx/main/keryx_sounds.h
 
-`wake_*` play once when the wake word fires; `end_*` once when a conversation is ended on purpose (a goodbye, the
+`wake_*` play once when the wake word fires; `end_*` once when a conversation is ended on purpose (a stop phrase, the
 end command); `thinking_*` loop while the answer is being prepared, so they are quiet
 and their ends join without a click. All are 48 kHz mono, the I2S rate of the board.
 """

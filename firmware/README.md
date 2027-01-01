@@ -192,7 +192,7 @@ predecessors.
   green pixels nearest its angle; the hands cover the marks, the minute hand the hour hand), the same clock with red
   marks when muted, a level meter while listening (the whole conversation) and while answering, a purple comet while
   waiting for the answer (the thinking sound), one orange pixel breathing without a bridge, for 0.3 s when the bridge
-  ends a conversation on purpose (`{"type":"sound","name":"end"}`: a goodbye, the end command, the button) the
+  ends a conversation on purpose (`{"type":"sound","name":"end"}`: a stop phrase, the end command, the button) the
   whole ring orange, shrinking into two points at 3 and 9 o'clock that go out, and for 1.5 s after any
   volume change an arc as long as the volume. The meter: the pixels at 3 and 9 o'clock stay at half brightness, and arcs
   grow from them both ways, to meet at 12 and 6 at full level (quick up, slow down; brightest at the roots, over a faint
@@ -227,7 +227,7 @@ are PCM16 little-endian mono.
 | board → bridge | `{"type":"wake","score":0.97,"preroll_ms":500}` | the wake word fired; audio follows |
 | board → bridge | binary, 16 kHz, 20 ms (640 bytes) | the ASR beam: `preroll_ms` from before the wake, then live, until `listen_stop`. A wake during a stream sends `preroll_ms: 0` and the stream goes on unbroken |
 | bridge → board | `{"type":"listen_stop"}` | stop streaming (the board stops by itself after 2 min) |
-| bridge → board | `{"type":"sound","name":"wake"\|"thinking"\|"stop"\|"end"}` | the board's own sounds; `end` (a conversation ended on purpose: a goodbye, the end command, the button) also closes the ring for 0.3 s |
+| bridge → board | `{"type":"sound","name":"wake"\|"thinking"\|"stop"\|"end"}` | the board's own sounds; `end` (a conversation ended on purpose: a stop phrase, the end command, the button) also closes the ring for 0.3 s |
 | bridge → board | `{"type":"play_start","rate":24000}`, binary, `{"type":"play_end"}` | an answer, 24 or 16 kHz, any frame size, faster than real time is fine: the board buffers 10 s (holding back TCP beyond that), starts once 150 ms are queued and upsamples to 48 kHz |
 | bridge → board | `{"type":"play_stop"}` | cut the answer now (10 ms fade) |
 | board → bridge | `{"type":"played"}` | the answer has really finished playing, or was cut |
@@ -277,7 +277,7 @@ last 3 s the wake word heard as the body: 16 kHz mono PCM16 LE, its own input (R
 time, and a detection while one is on its way gets none. The bridge keeps them for training the wake word, and has
 xAI transcribe each (the wake check, `bridge/keryx_bridge/wakecheck.py`): when the wake phrase is not in it, the
 bridge ends the conversation that wake started about a second later, with `{"type":"sound","name":"end"}` and
-`listen_stop` as for the end command, so the board sees nothing new.
+`listen_stop` as for a stop phrase, so the board sees nothing new.
 
 Measured against a test server, through the echo reference (`loop on`): 24 and 16 kHz answers clean (residual
 −40 dB), `played` 3.06 s after the first byte of a 3 s answer, 90–170 ms after `play_stop`; uplink frames 18 ms

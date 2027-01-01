@@ -20,8 +20,9 @@ The session is opened with a short-lived client secret that the bridge mints its
 on the xAI subscription it is signed in to, else on the API key. Nothing of Hermes' installation is used for it.
 
 A LiveConversation is made by the Assistant (voice.py) for every wake word, around its microphone, speaker and
-board, and ends on silence, the end command, the stop button or a false wake; the model can also end it itself after
-a goodbye (`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
+board, and ends on silence, a stop phrase (an utterance that is one ends it at once, here, without the model), the
+end command, the stop button or a false wake; the model can also end it itself after a goodbye
+(`end_conversation`). Requests to Hermes carry the voice ID tag of the utterance
 that led to them, and the model is told who is speaking with the same tag as a line of the conversation: first from
 the wake phrase in the board's wake clip, so that it knows before the first utterance is over, then whenever an
 utterance changes it. When the session cannot start (no sign-in and no key, the limit, xAI away, settings it did not
@@ -1317,6 +1318,14 @@ class LiveConversation:
         self.app.touch()  # a phrase: the Hermes session's idle time counts from the last one
         self.turns.append(("User", text))
         self.heard = self.hear_voice(utterance, text, self.app.remember(self, "user", text)) or self.heard
+        phrases = self.app.stop_phrases
+        if phrases is not None and (phrase := phrases.match(text)):
+            log(f"the stop phrase «{phrase}»", self)
+            self.drop_task("the stop phrase")
+            self.cut()
+            self.post({"type": "response.cancel"})
+            self.note(f"[The user ended the conversation by saying «{text}»]")
+            self.end(f"stop phrase «{phrase}»")
 
     def on_response_created(self, event):
         self.relaying = self.response == "asked" and self.forcing

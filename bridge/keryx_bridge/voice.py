@@ -35,6 +35,7 @@ import numpy as np
 from .voiceid import Log as VoiceLog, VoiceID
 
 PACKAGE = pathlib.Path(__file__).resolve().parent
+DEFAULT_STOP_PHRASES = PACKAGE / "stop_phrases.txt"
 STT_RATE = 16000  # of the board's microphone stream, and of what xAI hears
 VOICE_WAIT = 2.0  # s a request waits for its voice ID before it goes without the tag
 TTS = "wss://api.x.ai/v1/tts"
@@ -193,8 +194,53 @@ def similar(heard, said):
     return difflib.SequenceMatcher(None, heard, said).ratio() >= 0.7
 
 
+GREETINGS = {"хей", "хэй", "эй", "ей", "ай", "hey", "hi", "hej", "ok", "окей"}
 LATIN = dict(zip("абвгдежзийклмнопрстуфхцчшщыэюя", "abvgdezziiklmnoprstufhccssyeua"))
 KERYX = re.compile(r"[kc][eiy]r+[eiy]?[kxc]+s?")  # Keryx, Kerix, Kirex, Керикс, Кирекс, Керрикс…
+
+
+class StopPhrases:
+    """Phrases that end a conversation on the bridge, without the voice model or Hermes: a text file, one phrase per
+    line, # comments (stop_phrases.txt). An utterance matches when, after a leading wake phrase, its words are
+    exactly a phrase's words. The file is read again whenever it changes."""
+
+    def __init__(self, path):
+        self.path = path
+        self.mtime = None
+        self.phrases = set()
+
+    def load(self):
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError as e:
+            if self.mtime is not False:
+                log(f"stop phrases: cannot read {self.path}: {e}")
+            self.mtime, self.phrases = False, set()
+            return
+        if mtime != self.mtime:
+            lines = self.path.read_text().splitlines()
+            self.phrases = {" ".join(words(line)) for line in lines if not line.lstrip().startswith("#")} - {""}
+            self.mtime = mtime
+            log(f"stop phrases: {len(self.phrases)} from {self.path}")
+
+    def match(self, text):
+        """The phrase the utterance is, or None."""
+        self.load()
+        heard = " ".join(words(strip_wake(text)[0]))
+        return heard if heard in self.phrases else None
+
+
+def strip_wake(text):
+    """(the rest, the wake phrase) when text starts with "Hey Keryx" or "Keryx" in any of its spellings: a stop
+    phrase said right after the wake phrase is still the whole utterance."""
+    tokens = text.split()
+    i = 0
+    if tokens and (words(tokens[0]) or [""])[0] in GREETINGS:
+        i = 1
+    name = "".join(LATIN.get(c, c) for c in (words(tokens[i]) or [""])[0]) if i < len(tokens) else ""
+    if not KERYX.fullmatch(name):
+        return text, ""
+    return " ".join(tokens[i + 1:]).lstrip(" ,.!?—-"), " ".join(tokens[:i + 1])
 
 
 async def spoken(session, headers, text, voice, rate):
@@ -263,6 +309,13 @@ def add_arguments(parser, save_dir):
                         help="keep nothing")
     parser.add_argument("--voiceid-log-days", type=float, default=float(env("KERYX_VOICEID_LOG_DAYS", "90")),
                         help="days the voice ID log keeps (default KERYX_VOICEID_LOG_DAYS, else 90)")
+    parser.add_argument("--stop-phrases", type=config_path,
+                        default=config_path(env("KERYX_STOP_PHRASES_PATH", str(DEFAULT_STOP_PHRASES))),
+                        help="file of phrases that end a conversation at once, without the voice model or Hermes, "
+                             "one per line (default KERYX_STOP_PHRASES_PATH, else the bundled stop_phrases.txt)")
+    parser.add_argument("--no-stop-phrases", dest="stop_phrases", action="store_const", const=None,
+                        help="no stop phrases: a conversation ends by silence, a goodbye to the voice model, the "
+                             "button or the end command")
     parser.add_argument("--live-voice", default=env("KERYX_LIVE_VOICE", ""),
                         help="the voice of the conversation: eve, ara, rex, sal or leo (default KERYX_LIVE_VOICE, "
                              "else --voice)")
@@ -354,6 +407,11 @@ class Assistant:
         self.conversation = None
         self.conversations = 0
         self.voiceid = self.load_voiceid()
+        self.stop_phrases = StopPhrases(args.stop_phrases) if args.stop_phrases else None
+        if self.stop_phrases is not None:
+            self.stop_phrases.load()
+        else:
+            log("stop phrases: off (--no-stop-phrases)")
         self.voicelog = None
         if self.voiceid and self.args.voiceid_log is not None:
             self.voicelog = VoiceLog(self.args.voiceid_log, self.args.voiceid_log_days)
