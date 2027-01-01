@@ -66,6 +66,10 @@ def old_mcp_config():
 
 def as_toml(servers):
     """The servers of an mcp.json as the [mcp.…] tables of this file, ready to paste."""
+    def quoted(text):
+        # a JSON string is a TOML basic string, but for DEL, which JSON leaves as it is and TOML does not take
+        return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007F")
+
     def value(v):
         if isinstance(v, bool):
             return "true" if v else "false"
@@ -73,11 +77,11 @@ def as_toml(servers):
             return repr(v)
         if isinstance(v, list):
             return "[" + ", ".join(value(item) for item in v) + "]"
-        return json.dumps(str(v), ensure_ascii=False)  # a JSON string is a TOML basic string
+        return quoted(str(v))
 
     tables = []
     for name, spec in servers.items():
-        key = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
+        key = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else quoted(name)
         tables.append("\n".join([f"[mcp.{key}]"] + [f"{k} = {value(v)}" for k, v in spec.items() if v is not None]))
     return "\n\n".join(tables)
 
