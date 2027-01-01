@@ -333,6 +333,7 @@ class Board:
         self.ws = None  # the bridge's WebSocket, from its `ready` until it goes away
         self.known = asyncio.Event()  # the console has told who the board is: the hello needs it
         self.id = self.firmware = self.volume = self.muted = None
+        self.volume_lock = asyncio.Lock()  # a change by a step reads the volume and then sets it: one at a time
         self.told = {}  # what the bridge was last told of "volume" and "mute"
         self.streaming = False
         self.sent = 0  # frames of the card sent so far, or left behind
@@ -609,17 +610,18 @@ class Board:
 
     async def set_volume(self, message):
         """{"type":"volume"} with a value, a delta or neither (a question): the console's answer goes back."""
-        line = "volume"
-        if "value" in message:
-            line = f"volume {max(0, min(100, int(message['value'])))}"
-        elif "delta" in message:
-            # the console changes the volume only by 10 (`volume up`): ask first, as the knob may have turned it
-            now = VOLUME.search(await self.console.command("volume") or "")
-            if now is None:
-                return
-            line = f"volume {max(0, min(100, int(now[1]) + int(message['delta'])))}"
-        self.told.pop("volume", None)  # the bridge asked: it is answered even when nothing changed
-        self.heard(await self.console.command(line))
+        async with self.volume_lock:
+            line = "volume"
+            if "value" in message:
+                line = f"volume {max(0, min(100, int(message['value'])))}"
+            elif "delta" in message:
+                # the console changes the volume only by 10 (`volume up`): ask first, as the knob may have turned it
+                now = VOLUME.search(await self.console.command("volume") or "")
+                if now is None:
+                    return
+                line = f"volume {max(0, min(100, int(now[1]) + int(message['delta'])))}"
+            self.told.pop("volume", None)  # the bridge asked: it is answered even when nothing changed
+            self.heard(await self.console.command(line))
 
     async def set_mute(self, message):
         """{"type":"mute"} with a value or without (a question)."""
