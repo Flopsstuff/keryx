@@ -38,6 +38,11 @@ sys.exit(sys.version_info < (3, 11))
 PY
 
 say "Package into $VENV"
+if [ -x "$VENV/bin/python" ] && ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    # made when an older Python was enough: the package no longer installs into it
+    echo "its Python is $("$VENV/bin/python" -c 'import sys; print(sys.version.split()[0])'): made again with python3"
+    python3 -m venv --clear "$VENV"
+fi
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/pip" install -q --upgrade pip
 "$VENV/bin/pip" install -q -e "$BRIDGE[voiceid]"
