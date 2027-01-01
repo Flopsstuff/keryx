@@ -34,7 +34,7 @@ channel and plays nothing, and its providers still find music. People have the s
 `<path>/music-library`, `<path>/music-control` and `<path>/music-queue`, which `keryx-bridge music` and `music.sh`
 call.
 
-What plays is told to whoever asks (now_playing: the voice model's tool and prompt, Hermes' device status,
+What plays is told to whoever asks (now_playing: the voice model's tool and prompt, the agent's device status,
 `<path>/status`), as far as this machine knows it: the program whose stream is linked to the sink and the tags it
 gave PipeWire, and, when that stream is a provider's own, what the provider says of it: the title, artist, album and
 position, and with some what comes next. While nothing sounds, a provider that knows of a track it holds paused for

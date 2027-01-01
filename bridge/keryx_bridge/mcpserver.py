@@ -1,4 +1,4 @@
-"""The bridge's own MCP server: the speaker as a set of tools, for Hermes and other agents.
+"""The bridge's own MCP server: the speaker as a set of tools, for the bridge's agent and for others.
 
 The outward face of the registry of capabilities (capabilities.py), on the bridge's HTTP port at `<path>/mcp`: an
 agent on any machine sets the volume, mutes the microphone, says something, ends the conversation or works the

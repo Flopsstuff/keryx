@@ -11,13 +11,14 @@ Run it against a bridge on a spare port, next to the one the real board talks to
         --no-wakes --no-wake-check --no-voiceid
     bridge/.venv/bin/python tools/fake_board.py ws://127.0.0.1:8799/keryx
 
-It takes XAI_API_KEY and KERYX_BRIDGE_TOKEN from the bridge's settings. The bridge under test talks to the real
-Hermes, in a session of its own: Hermes may use its tools on the real speaker, so keep what is asked of it harmless.
+It takes XAI_API_KEY and KERYX_BRIDGE_TOKEN from the bridge's settings. With Hermes as its agent the bridge under
+test talks to the real Hermes, in a session of its own: Hermes may use its tools on the real speaker, so keep what is
+asked of it harmless.
 
 The script is three lines of the user's: at the wake word (the volume: the model's own tool), after the first thing
 Keryx says (a question it is told to hand to the agent), and once Keryx has been quiet for four seconds after its
 second, not counting the time the agent works, which the board's thinking sound tells (a goodbye). --say replaces
-them, in order.
+them, in order: a bridge without an agent has nobody to hand the second line to, and its model says so.
 """
 
 import argparse

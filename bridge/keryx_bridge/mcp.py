@@ -1,4 +1,4 @@
-"""MCP servers whose tools the live voice model calls itself, without Hermes.
+"""MCP servers whose tools the live voice model calls itself, without the agent.
 
 The bridge is the MCP client (Streamable HTTP): it lists a server's tools, offers the allowed ones to the model as
 plain functions named `server__tool`, and passes the model's calls on. xAI sees the tools, what goes into them and
@@ -14,7 +14,7 @@ settings file (settings.py), one `[mcp.<name>]` table a server, read again whene
     timeout = 10                          s an answer may take
 
 Every conversation asks the servers anew while its xAI session is being set up. A server that does not answer is left
-out of that conversation, and what it is for goes to Hermes, as without it.
+out of that conversation, and what it is for goes to the agent, as without it.
 
 The bridge is an MCP server too, for agents that work the speaker: that is mcpserver.py, and another matter.
 """

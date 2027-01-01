@@ -119,9 +119,10 @@ bridge/.venv/bin/python tools/fake_board.py ws://127.0.0.1:8799/keryx
 ```
 
 The script is three lines of the user's: at the wake word ("сделай потише": the volume tool), after the first thing
-Keryx says ("спроси у агента, сколько будет два плюс два": a question it is told to hand to Hermes), and once Keryx
-has been quiet for four seconds after its second, not counting the time Hermes works (a goodbye, on which the model
-ends the conversation).
+Keryx says ("спроси у агента, сколько будет два плюс два": a question it is told to hand to the agent), and once
+Keryx has been quiet for four seconds after its second, not counting the time the agent works (a goodbye, on which
+the model ends the conversation). The second line is for a bridge with an agent: without one the model has nobody
+to ask and says so, and the lines to try are your own (`--say`).
 Both logs together show what happened: the board's `play_start` / `play_stop` / `volume`, and the bridge's timing.
 
 | Option | What |
@@ -134,13 +135,16 @@ Both logs together show what happened: the board's `play_start` / `play_stop` / 
 | `--noise -62` | white noise in the microphone, dBFS: the room |
 | `--echo -25` | mix the playback back into the microphone at that level, 100 ms late |
 
-The bridge under test talks to the real Hermes, in a session of its own (the state folder above): Hermes may use
-its tools on the real speaker, so keep what is asked of it harmless. Without a sign-in in that state folder the
+With Hermes as its agent (the `HERMES_URL` of its settings), the bridge under test talks to the real Hermes, in a
+session of its own (the state folder above): Hermes may use its tools on the real speaker, so keep what is asked of
+it harmless. Without a sign-in in that state folder the
 conversations run on `XAI_API_KEY`, billed by the minute. To see what the speaker does when a conversation cannot
 start, run the bridge with `KERYX_XAI_AUTH=subscription` and nobody signed in: the board gets the recorded phrase
 as one answer, then `listen_stop`. To try the speaker without an agent, give the bridge under test a settings file
 that says `[agent]` `kind = "none"` (`KERYX_SETTINGS=<file>`); to try it with the agent away, a `HERMES_URL` where
-nothing listens.
+nothing listens. With `[music]` `providers = ["spotify"]` there and Spotify's keys in the settings, a bridge on a
+machine without a receiver still finds music: asked to play a song, the model searches and is told that nothing
+here plays it.
 
 ## `ota_push` — flash a build over Wi-Fi
 

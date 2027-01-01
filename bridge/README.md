@@ -880,7 +880,10 @@ voice model and Hermes both used. Whoever set that up takes it away once the ste
 3. Hermes: the `spotify` server goes from the profile's `config.yaml` (`mcp_servers`) and `SPOTIFY_MCP_AUTH_TOKEN`
    from its `.env`; the speaker's own server, `keryx`, is what it plays with
    ([The speaker as an MCP server](#the-speaker-as-an-mcp-server)). The "Music on this speaker" section of its
-   `SOUL.md` is replaced by the one in [Music](#music), "Hermes": no device id is needed any more.
+   `SOUL.md` is replaced by the one in [Music](#music), "Hermes": no device id is needed any more. Then run
+   `keryx-bridge services --refresh`: the voice model was told that Hermes has a `spotify` service, and for as long
+   as that line stands in `services.json` it may hand a request for music to the agent instead of searching itself
+   ([The agent](#the-agent), "What the agent can do").
 4. The server itself: `systemctl --user disable --now keryx-spotify-mcp`, then delete
    `~/.config/systemd/user/keryx-spotify-mcp.service`, its virtual environment `~/.local/share/spotify-mcp`, its
    tokens `~/.spotify-mcp` and `~/.config/keryx/spotify.env`, and `systemctl --user daemon-reload`.

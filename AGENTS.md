@@ -367,8 +367,9 @@ Behaviours that span several functions and are easy to break:
   beside the bridge is the receiver, as a confined systemd user unit (`bridge/spotify/`, bridge/README.md
   "Spotify"), and the sign-in to Spotify for the user's library (`keryx-bridge spotify login`, kept in
   `~/.local/state/keryx/spotify.json`, 180 days); the developer app's keys are `SPOTIFY_CLIENT_ID` and
-  `SPOTIFY_CLIENT_SECRET` in `bridge.env`. The services
-  the voice model is told Hermes has count only the tools the profile's `tools.include` / `exclude` leave it;
+  `SPOTIFY_CLIENT_SECRET` in `bridge.env`. Hermes has no music
+  service of its own to be told of: a `spotify` line left in `services.json` from before may send music requests
+  to the agent, and `keryx-bridge services --refresh` takes it away;
 - announcements (`keryx_bridge/announce.py`, `KERYX_NTFY_URL`): the bridge subscribes to an ntfy topic and says its
   messages, so agents on other machines can speak; they reach Hermes as notes marked as another agent's words;
 - HTTP control on the bridge port with the board token, for people and their scripts: `GET /keryx/status`,
