@@ -108,6 +108,7 @@ or a firewall shows up right there.
 | `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. At boot it waits for Hermes to answer (the service starts before Wi-Fi and Hermes are up); a wrong key or URL still stops it |
 | `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech |
 | `keryx-bridge xai login\|status\|logout\|secret` | the bridge's own sign-in to the xAI subscription (see [Signing in to xAI](#signing-in-to-xai)) |
+| `keryx-bridge phrases [--refresh]` | record and list what the speaker says when a conversation cannot start (see [When a conversation cannot start](#when-a-conversation-cannot-start)) |
 | `keryx-bridge services [--refresh]` | the services the voice model is told Hermes has, collected into a file once |
 | `keryx-bridge spotify login\|status\|logout\|search\|playlists\|saved\|items` | the bridge's own read-only client of Spotify's Web API (`keryx_bridge/spotify_web.py`; `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`): the sign-in for the user's library, and what search and the library answer. Nothing in a conversation uses it yet: that still goes through the MCP server below |
 | `keryx-bridge pair` | configure the board on USB, see above |
@@ -130,8 +131,8 @@ tool calls and first words, playback and interruptions.
 ## Settings worth knowing
 
 - `XAI_VOICE` — `eve`, `rex`, `ara`, `sal`, `leo`, … ([all voices](https://docs.x.ai/developers/model-capabilities/audio/text-to-speech#voices)):
-  the voice of the conversation and of what Keryx says on its own (`say.sh`, announcements). `KERYX_LIVE_VOICE`
-  gives the conversation another one (eve, ara, rex, sal or leo).
+  the voice of the conversation, of what Keryx says on its own (`say.sh`, announcements) and of the recorded
+  phrases. `KERYX_LIVE_VOICE` gives the conversation another one (eve, ara, rex, sal or leo).
 - `KERYX_LIVE_PROMPT_PATH`, `KERYX_LIVE_AGENT_PROMPT_PATH` — your own prompts instead of the bundled ones, for the
   voice model and for Hermes (see [The conversation](#the-conversation)).
 - `KERYX_FOLLOW_UP` — seconds of silence after an answer that end a conversation (7); after that it takes the wake
@@ -266,8 +267,8 @@ in its own voice, about half a second after the user stops. Hermes only does the
 - A conversation ends on silence (`KERYX_FOLLOW_UP`), the end command, the stop button or a false wake, and the
   model ends it itself after a goodbye (`end_conversation`), so "спасибо, это всё" or "пока" is how to end one by
   voice.
-- When the session with xAI cannot start (nobody signed in and no key, the limit, xAI away), the board plays its
-  "end" sound, and the log says why: `live: no session with xAI (unreachable): …`. The next wake word tries again.
+- When the session with xAI cannot start, the speaker says why with a phrase recorded in advance (see
+  [When a conversation cannot start](#when-a-conversation-cannot-start)).
 
 The code is `keryx_bridge/live.py`. There are two prompts: `keryx_bridge/prompts/live.md` is the realtime model's
 instructions, and `keryx_bridge/prompts/live-agent.md` Hermes' system prompt, which Hermes layers on top of its
@@ -326,8 +327,39 @@ live: client secret by the API key, since the subscription: not signed in: run `
 | `keryx-bridge xai logout` | forget the sign-in |
 
 `KERYX_LIVE_MODEL` names the realtime model (`grok-voice-latest`). What Keryx says outside a conversation (`say.sh`,
-announcements) is xAI text-to-speech on `XAI_API_KEY`, in the voice `XAI_VOICE`, and so is the wake check's
-transcription: the sign-in is for the conversations only.
+announcements, the recorded phrases below) is xAI text-to-speech on `XAI_API_KEY`, in the voice `XAI_VOICE`, and so is
+the wake check's transcription: the sign-in is for the conversations only.
+
+## When a conversation cannot start
+
+Without a session there is no voice model to say what is wrong, so the speaker says a phrase recorded in advance,
+in Keryx's voice, that tells why; then the conversation is over, and the next wake word tries again.
+
+| Kind | When |
+|---|---|
+| `no-credentials` | there is nothing to ask xAI with: the bridge is not signed in and has no key (or `KERYX_XAI_AUTH` leaves only the one that is missing) |
+| `limit` | the subscription's or the key's limit is reached |
+| `refused` | xAI does not take the sign-in or the key |
+| `unreachable` | xAI does not answer, or the network is down; also when no client secret has come within 15 s |
+| `failed` | anything else: xAI did not take the session's settings |
+
+- The texts are in [`keryx_bridge/failure_phrases.txt`](keryx_bridge/failure_phrases.txt), a line `kind: text` each,
+  in spoken Russian. `KERYX_FAILURE_PHRASES_PATH` (or `--failure-phrases FILE`) names a file of your own in the same
+  form, for a household that speaks another language; a kind it leaves out keeps the bundled text.
+- Each phrase is synthesized once with xAI text-to-speech, in the voice `XAI_VOICE` and at the rate the board is
+  sent, and kept as a WAV file in `~/.local/state/keryx/phrases`. A wake then only reads a file, so the phrase is
+  said with xAI away too. A changed text or voice is recorded anew and the old file removed.
+- The bridge records what is missing in the background when it starts, and again after a wake that found a phrase
+  missing, never while a wake waits for it. While a phrase is not recorded, the board's own "end" sound is played
+  in its place.
+- `keryx-bridge phrases` records what is missing and lists them with their lengths; `--refresh` records them all
+  anew. Give it `--voice` and `--tts-rate` when the service runs with them.
+- The log has the reason in full, for every credential that was tried, and what was said:
+
+  ```
+  live: no session with xAI (no-credentials): the subscription: not signed in: run `keryx-bridge xai login`
+  live: saying the recorded phrase for it, 5.1 s: 'Не могу начать разговор: я не вошёл в аккаунт xAI, и ключа …'
+  ```
 
 ## Wake log
 

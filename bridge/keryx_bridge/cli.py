@@ -5,6 +5,8 @@
                                  conversation, by which credential; text-to-speech), without a board
   keryx-bridge xai login|status|logout|secret   the bridge's own sign-in to the xAI subscription, which the
                                  conversations then run on; `secret` mints a client secret and says how
+  keryx-bridge phrases [--refresh]   what the speaker says when a conversation cannot start: record the
+                                 phrases that are missing (--refresh: all of them anew) and list them
   keryx-bridge pair [options]    give the board on USB the Wi-Fi, this bridge's address and its token
   keryx-bridge status            what a running bridge on this machine knows about the board
   keryx-bridge volume 60|+10|-10 set the board's volume through a running bridge
@@ -41,11 +43,11 @@ import time
 
 import aiohttp
 
-from . import __version__, spotify_web, xai
+from . import __version__, phrases, spotify_web, xai
 from .announce import settings as ntfy_settings
 from .mcp import config_path, servers
 from .server import add_server_arguments, serve
-from .voice import CONFIG, PACKAGE, add_arguments, duration, env, finish_arguments
+from .voice import CONFIG, PACKAGE, TTS, add_arguments, duration, env, finish_arguments
 from .voice import config_path as setting_path
 from .voiceid import VoiceID
 
@@ -143,7 +145,7 @@ async def check_services():
             report(False, "xAI client secret for a conversation", f"{e.reason}: {e}")
         try:
             t0 = time.monotonic()
-            url = f"wss://api.x.ai/v1/tts?language=ru&voice={env('XAI_VOICE', 'eve')}&codec=pcm&sample_rate=24000"
+            url = f"{TTS}?language=ru&voice={env('XAI_VOICE', 'eve')}&codec=pcm&sample_rate=24000"
             async with session.ws_connect(url, headers={"Authorization": f"Bearer {env('XAI_API_KEY', '')}"}) as ws:
                 await ws.send_str(json.dumps({"type": "text.delta", "delta": "Проверка."}))
                 await ws.send_str(json.dumps({"type": "text.done"}))
@@ -154,6 +156,13 @@ async def check_services():
                        if good else str(event)[:200])
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             report(False, "xAI text-to-speech", f"{type(e).__name__}: {e}")  # not its repr: that has the key
+        said = phrases.Phrases(setting_path(env("KERYX_FAILURE_PHRASES_PATH", str(phrases.DEFAULT))),
+                               env("XAI_VOICE", "eve"), 24000)
+        texts = said.texts()
+        recorded = [kind for kind in texts if said.recorded(kind)]
+        print(f"  --   recorded phrases for a conversation that cannot start: {len(recorded)} of {len(texts)} in "
+              f"{said.folder}" + ("" if len(recorded) == len(texts) else
+                                  " (the bridge records the rest when it starts, or `keryx-bridge phrases`)"))
         await servers.refresh(session)
         if not servers.servers:
             print(f"  --   no MCP servers for the voice model: {config_path()}")
@@ -305,6 +314,8 @@ def main():
         sys.exit(xai.main(rest))
     elif command == "spotify":
         sys.exit(spotify_web.main(rest))
+    elif command == "phrases":
+        sys.exit(phrases.main(rest))
     elif command == "services":
         asyncio.run(live_services(rest))
     elif command == "status":

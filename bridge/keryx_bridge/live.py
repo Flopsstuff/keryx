@@ -25,8 +25,8 @@ a goodbye (`end_conversation`). Requests to Hermes carry the voice ID tag of the
 that led to them, and the model is told who is speaking with the same tag as a line of the conversation: first from
 the wake phrase in the board's wake clip, so that it knows before the first utterance is over, then whenever an
 utterance changes it. When the session cannot start (no sign-in and no key, the limit, xAI away, settings it did not
-take) there is no voice to say so: the reason goes to the log, the board plays its "end" sound, and the conversation
-is over.
+take) there is no voice to say so: the speaker says a phrase recorded in advance for that kind of failure
+(phrases.py), or plays the board's "end" sound while it is not recorded, and the conversation is over.
 
 What the log shows: every time xAI's voice detection heard speech, whether Keryx was talking at
 that moment, the microphone level, and how much of the transcript is words Keryx itself had said: speech "over
@@ -182,9 +182,9 @@ def hermes_home(args):
 
 
 def failure(error):
-    """(kind, words) of what kept a session from starting: the kind is one of xai.py's reasons, or `failed` for
-    anything else, and the words are for the log. Never an exception's repr: that of a refused handshake has the
-    request's headers, and the client secret is one of them."""
+    """(kind, words) of what kept a session from starting. The kind picks the phrase the speaker says (phrases.py):
+    one of xai.py's reasons, or `failed` for anything else; the words are for the log. Never an exception's repr:
+    that of a refused handshake has the request's headers, and the client secret is one of them."""
     if isinstance(error, XaiError):
         return error.reason, str(error)
     if isinstance(error, aiohttp.WSServerHandshakeError):
@@ -443,7 +443,7 @@ class LiveConversation:
         self.voice = app.voiceid.tracker() if app.voiceid else None  # who is talking, over the conversation
         self.ending = None  # why the conversation is to end now, on purpose: listen() returns on it
         self.end_after_answer = None  # why it is to end once the answer in progress has been played
-        self.failed = None  # the kind of failure, when no session with xAI started
+        self.failed = None  # the kind of failure, when no session with xAI started (phrases.py)
         self.ws = None
         self.response = None  # the response in progress: its id, or "asked" until the server has named ours
         self.asked_at = 0.0
@@ -512,6 +512,9 @@ class LiveConversation:
     # ------------------------------------------------------------ events from outside
 
     def on_wake(self, score):
+        if self.failed:
+            log(f"wake (score {score}) while saying that no conversation can start: not a new one", self)
+            return
         self.quiet_since = None
         if self.speaking and self.args.barge_in:
             log(f"wake word (score {score}) over Keryx: stopping the answer", self)
@@ -643,11 +646,34 @@ class LiveConversation:
         return minting.result()
 
     async def cannot_start(self, error):
-        """No session with xAI, so no voice to say so: the reason goes to the log, the board plays its "end" sound,
-        and the conversation is over. The next wake word tries anew."""
+        """No session with xAI, so no voice to say so: the speaker says why with the phrase recorded in advance for
+        that kind of failure (phrases.py), at the pace it is spoken, or plays the board's "end" sound while that
+        phrase is not recorded. Then the conversation is over; the next wake word tries anew."""
         self.failed, why = failure(error)
         log(f"live: no session with xAI ({self.failed}): {why}", self)
-        self.ending = f"no session with xAI ({self.failed})"  # close() plays the sound for an end on purpose
+        phrases, speaker = self.app.phrases, self.speaker
+        recorded = phrases.recorded(self.failed)
+        if recorded is None:
+            log(f"live: the phrase for it is not recorded yet ({phrases.folder}): the board's end sound instead",
+                self)
+            self.ending = f"no session with xAI ({self.failed})"  # close() plays the sound for an end on purpose
+            phrases.start(self.app.session, self.app.xai)  # for the next time: this wake does not wait for it
+            return
+        text, pcm = recorded
+        log(f"live: saying the recorded phrase for it, {len(pcm) / 2 / speaker.rate:.1f} s: {text!r}", self)
+        if self.playing():
+            await speaker.drain()  # something said on its own is still coming out
+        speaker.first_sound = None
+        step = int(PIECE * speaker.rate) * 2
+        for start in range(0, len(pcm), step):
+            while speaker.queued() > LEAD and not self.ending:
+                await asyncio.sleep(0.02)
+            if self.ending:  # the end command, a false wake by the wake check: close() stops what is playing
+                log(f"conversation ended: {self.ending}", self)
+                return
+            await speaker.feed(pcm[start:start + step])
+        await speaker.end()
+        await speaker.drain()
 
     async def configured(self, ws, voice):
         """Waits for xAI to take the session's settings (`session.updated`); None, or why it did not: an error, the

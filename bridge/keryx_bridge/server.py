@@ -70,7 +70,7 @@ voice.py, the conversation in live.py.
 """
 
 import asyncio
-import base64
+import contextlib
 import io
 import json
 import os
@@ -88,7 +88,7 @@ from aiohttp import web
 from .announce import Announcer
 from .mcp import servers
 from .music import Music
-from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, speakable, untagged
+from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, spoken, untagged
 from .wakecheck import DEFAULT_KEYTERMS, TAIL, stands, transcribe
 from .wakelog import LABELS, WakeLog
 
@@ -762,26 +762,14 @@ class Bridge:
                     restore = current
             log(f"say: {text!r}" + (f" at volume {volume}" if volume is not None else ""), conv)
             try:
-                args = self.assistant.args
-                url = (f"wss://api.x.ai/v1/tts?language=auto&voice={args.voice}&codec=pcm"
-                       f"&sample_rate={self.speaker.rate}")
+                assistant = self.assistant
                 audio = 0
                 self.speaker.first_sound = None
-                async with self.assistant.session.ws_connect(url, headers=self.assistant.xai) as tts:
-                    await tts.send_str(json.dumps({"type": "text.delta", "delta": speakable(text)}))
-                    await tts.send_str(json.dumps({"type": "text.done"}))
-                    async for msg in tts:
-                        if msg.type != aiohttp.WSMsgType.TEXT:
-                            raise RuntimeError(f"TTS socket ended ({msg.type.name})")
-                        event = json.loads(msg.data)
-                        if event["type"] == "audio.delta":
-                            pcm = base64.b64decode(event["delta"])
-                            audio += len(pcm)
-                            await self.speaker.feed(apply_gain(pcm, gain))
-                        elif event["type"] == "audio.done":
-                            break
-                        elif event["type"] == "error":
-                            raise RuntimeError(f"TTS: {event.get('message')}")
+                async with contextlib.aclosing(spoken(assistant.session, assistant.xai, text, assistant.args.voice,
+                                                      self.speaker.rate)) as speech:
+                    async for pcm in speech:
+                        audio += len(pcm)
+                        await self.speaker.feed(apply_gain(pcm, gain))
                 await self.speaker.end()
                 await self.speaker.drain()
             finally:

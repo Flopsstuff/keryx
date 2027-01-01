@@ -21,6 +21,7 @@ $KERYX_CONFIG, ~/.config/keryx/bridge.env, or the repository's .env in a develop
 """
 
 import asyncio
+import base64
 import difflib
 import json
 import os
@@ -36,6 +37,7 @@ from .voiceid import Log as VoiceLog, VoiceID
 PACKAGE = pathlib.Path(__file__).resolve().parent
 STT_RATE = 16000  # of the board's microphone stream, and of what xAI hears
 VOICE_WAIT = 2.0  # s a request waits for its voice ID before it goes without the tag
+TTS = "wss://api.x.ai/v1/tts"
 
 
 def config_file():
@@ -195,6 +197,26 @@ LATIN = dict(zip("абвгдежзийклмнопрстуфхцчшщыэюя",
 KERYX = re.compile(r"[kc][eiy]r+[eiy]?[kxc]+s?")  # Keryx, Kerix, Kirex, Керикс, Кирекс, Керрикс…
 
 
+async def spoken(session, headers, text, voice, rate):
+    """xAI text-to-speech of one text, outside a conversation (say.sh, announcements, the recorded phrases): its
+    PCM16 mono at `rate`, piece by piece as it comes. On the API key: the subscription's sign-in is for the live
+    session only."""
+    async with session.ws_connect(f"{TTS}?language=auto&voice={voice}&codec=pcm&sample_rate={rate}",
+                                  headers=headers) as tts:
+        await tts.send_str(json.dumps({"type": "text.delta", "delta": speakable(text)}))
+        await tts.send_str(json.dumps({"type": "text.done"}))
+        async for msg in tts:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                raise RuntimeError(f"TTS socket ended ({msg.type.name})")
+            event = json.loads(msg.data)
+            if event["type"] == "audio.delta":
+                yield base64.b64decode(event["delta"])
+            elif event["type"] == "audio.done":
+                return
+            elif event["type"] == "error":
+                raise RuntimeError(f"TTS: {event.get('message')}")
+
+
 def add_arguments(parser, save_dir):
     """The options of a conversation and of the Assistant (server.py adds the bridge's own)."""
     parser.add_argument("--hermes", default=env("HERMES_URL", "http://127.0.0.1:8642/v1"),
@@ -280,6 +302,10 @@ def add_arguments(parser, save_dir):
     parser.add_argument("--live-hermes-home", default=env("KERYX_LIVE_HERMES_HOME", ""),
                         help="the Hermes home (profile) those services are of (default KERYX_LIVE_HERMES_HOME, "
                              "else the profile in the Hermes URL, else ~/.hermes)")
+    parser.add_argument("--failure-phrases", type=config_path,
+                        default=config_path(env("KERYX_FAILURE_PHRASES_PATH", str(PACKAGE / "failure_phrases.txt"))),
+                        help="what the speaker says when a conversation cannot start, one text per kind of failure "
+                             "(phrases.py; default KERYX_FAILURE_PHRASES_PATH, else the bundled failure_phrases.txt)")
     parser.add_argument("--meter", type=float, default=2.0,
                         help="seconds between microphone level lines during a conversation (default 2)")
     parser.add_argument("--heartbeat", type=float, default=15.0,
@@ -332,6 +358,10 @@ class Assistant:
         if self.voiceid and self.args.voiceid_log is not None:
             self.voicelog = VoiceLog(self.args.voiceid_log, self.args.voiceid_log_days)
             log(f"voice ID log: {self.args.voiceid_log}, kept {self.args.voiceid_log_days:g} days")
+        from .phrases import Phrases  # phrases.py builds on this module
+
+        # what the speaker says when a conversation cannot start, in the voice and at the rate of say.sh
+        self.phrases = Phrases(args.failure_phrases, args.voice, speaker.rate)
 
     # ------------------------------------------------------------ setup
 
@@ -387,6 +417,7 @@ class Assistant:
         from .live import services  # live.py builds on this module
 
         services.lines(self, start=True)  # a collection that is due starts now, not at the first wake word
+        self.phrases.start(self.session, self.xai)  # what is not recorded yet, while no wake is waiting for it
 
     def idle(self):
         return self.conversation is None or self.conversation.state == "over"

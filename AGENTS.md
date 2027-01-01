@@ -79,6 +79,7 @@ bridge/install.sh                        # venv in bridge/.venv, ~/.config/keryx
 bridge/.venv/bin/keryx-bridge check      # settings, prompts, Hermes, and xAI: a real client secret for a conversation
                                          # (says by which credential) and text-to-speech — the bridge's smoke test
 bridge/.venv/bin/keryx-bridge xai login  # sign the bridge in to the xAI subscription; without it XAI_API_KEY pays
+bridge/.venv/bin/keryx-bridge phrases    # record and list what the speaker says when a conversation cannot start
 bridge/.venv/bin/keryx-bridge pair       # board on USB: writes Wi-Fi, this host's ws:// URL and the token into it
 journalctl --user -u keryx-bridge -f     # logs: wall clock + ms since the wake word for every step of a conversation
 ```
@@ -165,13 +166,16 @@ Behaviours that span several functions and are easy to break:
   (`keryx_bridge/xai.py`): on the xAI subscription the bridge is signed in to (`keryx-bridge xai login`, OAuth's
   device-code flow, the tokens in `~/.local/state/keryx/xai.json`), else on `XAI_API_KEY`, billed by the minute;
   `KERYX_XAI_AUTH` leaves one of the two. Nothing of Hermes' installation is used. The key stays required: text to
-  speech outside a conversation (`say.sh`, announcements) and the wake check run on it. A
+  speech outside a conversation (`say.sh`, announcements, the recorded phrases) and the wake check run on it. A
   secret that has not come within 15 s counts as xAI being unreachable, and the request for it is left to finish, so
   that a renewal of the sign-in under way is stored (xAI gives its new refresh token once);
 - when the session cannot start (no credentials, the limit, refused, unreachable, settings xAI did not take) there
-  is no voice to say so: the board plays its "end" sound and the conversation is over. The reason goes to the log in
-  full, but never as an exception's repr: that of a refused WebSocket handshake has the request's headers, with the
-  client secret or the API key;
+  is no voice to say so: the speaker says a phrase recorded in advance for that kind of failure
+  (`keryx_bridge/phrases.py`: the texts in `failure_phrases.txt` or `KERYX_FAILURE_PHRASES_PATH`, each synthesized
+  once with xAI text-to-speech into `~/.local/state/keryx/phrases`, in the background when the bridge starts, never
+  while a wake waits; `keryx-bridge phrases`), or plays the board's "end" sound while that phrase is not recorded,
+  and the conversation is over. The reason goes to the log in full, but never as an exception's repr: that of a
+  refused WebSocket handshake has the request's headers, with the client secret or the API key;
 - the bridge keeps no chat history for Hermes: each request carries only the new request with
   `X-Hermes-Session-Id`, and Hermes loads the history from that session. The session outlives conversations — a wake
   word within `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 30m) of the last phrase said or heard continues it; the

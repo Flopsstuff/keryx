@@ -136,8 +136,8 @@ Both logs together show what happened: the board's `play_start` / `play_stop` / 
 The bridge under test talks to the real Hermes, in a session of its own (the state folder above): Hermes may use
 its tools on the real speaker, so keep what is asked of it harmless. Without a sign-in in that state folder the
 conversations run on `XAI_API_KEY`, billed by the minute. To see what the speaker does when a conversation cannot
-start, run the bridge with `KERYX_XAI_AUTH=subscription` and nobody signed in: the board gets its `end` sound,
-then `listen_stop`.
+start, run the bridge with `KERYX_XAI_AUTH=subscription` and nobody signed in: the board gets the recorded phrase
+as one answer, then `listen_stop`.
 
 ## `ota_push` — flash a build over Wi-Fi
 
