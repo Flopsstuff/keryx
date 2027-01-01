@@ -12,6 +12,8 @@
 #                                                  --kinds track,album,artist,playlist and --limit N
 #   ./music.sh library playlists | saved           the user's own playlists, their saved tracks
 #   ./music.sh library items <ID>                  the tracks of one playlist, by the playlist's id
+#   ./music.sh library recent                      the tracks the user played last
+#   ./music.sh library top_tracks | top_artists    what they play most; --period month|half_year|year
 #   ./music.sh play <ID>                           play what an id names on the speaker, in place of what plays
 #   ./music.sh queue <ID>                          add a track after what plays
 # And what plays itself:

@@ -265,5 +265,11 @@ class Spotify(Provider):
     async def saved(self, http, limit=20, offset=0):
         return await spotify_web.saved_tracks(http, limit, offset)
 
+    async def recent(self, http, limit=10, offset=0):
+        return await spotify_web.recently_played(http, limit)  # Spotify keeps 50 and no more: nothing to skip
+
+    async def top(self, http, kind="track", period="half_year", limit=10, offset=0):
+        return await spotify_web.top(http, kind, period, limit, offset)
+
     async def items(self, http, id, limit=30, offset=0):
         return await spotify_web.playlist_items(http, id, limit, offset)

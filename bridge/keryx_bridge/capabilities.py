@@ -42,7 +42,7 @@ import inspect
 import math
 import re
 
-from .providers import KINDS, LIBRARY, NEEDS, ORDERS, PLAY, QUEUE, SEARCH
+from .providers import KINDS, LIBRARY, LIBRARY_PARTS, NEEDS, ORDERS, PLAY, QUEUE, SEARCH, TOP
 from .voice import log
 
 VOICE, OUTSIDE = "voice", "outside"  # the two faces
@@ -391,11 +391,14 @@ def search_music(bridge, caller, arguments):
 
 def music_library(bridge, caller, arguments):
     what, of = said(arguments, "what"), str(arguments.get("id") or "").strip()
-    if what not in ("playlists", "saved", "items"):
-        return {"error": "what is one of playlists, saved, items"}
+    if what not in LIBRARY_PARTS:
+        return {"error": f"what is one of {', '.join(LIBRARY_PARTS)}"}
     if what == "items" and not of:
         return {"error": "items needs id: the id of the playlist, as playlists gave it"}
-    return bridge.music.library(what, of or None, number(arguments.get("limit")), number(arguments.get("offset"), 0))
+    # a period with anything but the two "top_…" is dropped, not refused: a model that adds one means no harm
+    period = said(arguments, "period") if what in TOP else None
+    return bridge.music.library(what, of or None, number(arguments.get("limit")), number(arguments.get("offset"), 0),
+                                period or None)
 
 
 def play_music(bridge, caller, arguments):
@@ -569,15 +572,20 @@ CAPABILITIES = [
                           "limit": Argument("How many of each kind, 1 to 10: 3, unless the user wants more to choose "
                                             "from.", "integer")}),
     Capability("music_library",
-               "The user's own music: their playlists (what: playlists), their saved tracks (what: saved), or the "
-               "tracks of one of their playlists (what: items, with its id). Only when the user asks for their own "
-               "(\"мой плейлист …\", \"мои любимые\"); anything asked for by name is search_music. Everything in "
-               "the answer has its id. To play, call play_music in the same turn: a playlist by the playlist's id; of "
-               "several saved tracks the first with when now, the others with when queue.",
+               "The user's own music: their playlists (what: playlists), their saved tracks (what: saved), the "
+               "tracks of one of their playlists (what: items, with its id), what they played last (what: recent), "
+               "or what they play most (what: top_tracks, top_artists). Only when the user asks for their own "
+               "(\"мой плейлист …\", \"мои любимые\", \"что я слушал\", \"что я слушаю чаще всего\"); anything "
+               "asked for by name is search_music. Everything in the answer has its id. To play, call play_music in "
+               "the same turn: a playlist or an artist by its id; of several tracks the first with when now, the "
+               "others with when queue.",
                music_library, voice=True, outside=True, pattern=SLOW, available=music_can(LIBRARY),
-               arguments={"what": "One of: playlists, saved, items.",
+               arguments={"what": "One of: playlists, saved, items, recent, top_tracks, top_artists.",
                           "id": Argument("Only with items: the playlist's id, as playlists gave it.", required=False),
-                          "limit": Argument("How many, up to 50; 20 without it.", "integer", required=False),
+                          "period": Argument("Only with top_tracks and top_artists: month, half_year or year; "
+                                             "half_year without it.", required=False),
+                          "limit": Argument("How many, up to 50; without it 20, or 10 of recent and the top "
+                                            "ones.", "integer", required=False),
                           "offset": Argument("How many to skip: to go on from where the last answer stopped.",
                                              "integer", required=False)}),
     Capability("play_music",

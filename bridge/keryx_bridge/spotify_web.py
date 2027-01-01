@@ -57,12 +57,15 @@ from .voice import CONFIG, env, log, state_file
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
 REDIRECT_URI = "http://127.0.0.1:8888/callback"  # what the app was registered with (bridge/README.md, "Spotify")
-SCOPES = ("playlist-read-private", "playlist-read-collaborative", "user-library-read")
+SCOPES = ("playlist-read-private", "playlist-read-collaborative", "user-library-read",
+          "user-read-recently-played", "user-top-read")  # the last two: what was played last, and what is played most
+PERIODS = {"month": "short_term", "half_year": "medium_term", "year": "long_term"}  # Spotify's own three
+LISTENED = 10  # of what was played last or most, when nobody says how many: a model told to play them queues each
 KINDS = ("track", "album", "artist", "playlist")
 TIMEOUT = 10.0  # s for an answer
 EARLY = 60  # s before its end that a token is renewed
 SEARCH_LIMIT = 10  # results of one kind that Spotify gives at most (50 until February 2026)
-PAGE_LIMIT = 50  # playlists, a playlist's items, saved tracks
+PAGE_LIMIT = 50  # playlists, a playlist's items, saved tracks, what was played last, what is played most
 LOGIN_WAIT = 300  # s `login` waits for the redirect or the pasted address
 SIGN_IN_DAYS = 180  # Spotify's limit on a refresh token, counted from the sign-in
 LOGIN_COMMAND = "keryx-bridge spotify login"
@@ -407,6 +410,43 @@ async def saved_tracks(http, limit=20, offset=0):
     return page(data, [(entry or {}).get("track") for entry in data.get("items") or []])
 
 
+def covered(scope, what):
+    """Raises when the sign-in as it stands was made before `scope` was asked for: Spotify would refuse the request,
+    and only a new sign-in mends it."""
+    kept = tokens.read()
+    had = str(kept.get("scope") or "").split()
+    if kept.get("refresh_token") and had and scope not in had:
+        raise SpotifyError(f"the sign-in to Spotify was made before the speaker could read {what}: run "
+                           f"`{LOGIN_COMMAND}` again on the bridge's machine", sign_in=True)
+
+
+async def recently_played(http, limit=LISTENED):
+    """The tracks the user played last, the latest first and each once. Spotify keeps the last 50 plays, of every
+    device of the account, not of this speaker alone, and no podcasts; it has no more to page through."""
+    covered("user-read-recently-played", "what was played last")
+    data = await get(http, "/me/player/recently-played", {"limit": PAGE_LIMIT}, user=True)
+    seen, tracks = set(), []
+    for entry in data.get("items") or []:
+        track = (entry or {}).get("track")
+        if isinstance(track, dict) and track.get("uri") not in seen:
+            seen.add(track.get("uri"))
+            tracks.append(track)
+    return page({}, tracks[:within(limit, 1, PAGE_LIMIT)])
+
+
+async def top(http, kind="track", period="half_year", limit=LISTENED, offset=0):
+    """What the user plays most, the most played first: tracks or artists (`kind`), over about the last four weeks
+    ("month"), six months ("half_year") or year ("year"), by Spotify's own count."""
+    if kind not in ("track", "artist"):
+        raise SpotifyError(f"Spotify tells the tracks and the artists played most; not {clip(kind, 40)!r}")
+    if period not in PERIODS:
+        raise SpotifyError(f"period is one of {', '.join(PERIODS)}; not {clip(period, 40)!r}")
+    covered("user-top-read", "what is played most")
+    data = await get(http, f"/me/top/{kind}s", {"time_range": PERIODS[period], "limit": within(limit, 1, PAGE_LIMIT),
+                                                "offset": within(offset, 0, 100000)}, user=True)
+    return page(data, data.get("items") or [])
+
+
 def status():
     """What there is to work with, without asking Spotify and with no secret in it."""
     kept = tokens.read()
@@ -415,6 +455,8 @@ def status():
             "redirect_uri": redirect_uri(), "store": str(store_path()),
             "signed_in": bool(kept.get("refresh_token")), "lapsed": bool(kept.get("lapsed")),
             "scopes": str(kept.get("scope") or "").split(),
+            # asked for now and not part of a sign-in made earlier (one that names its scopes at all)
+            "missing": [scope for scope in SCOPES if kept.get("scope") and scope not in str(kept["scope"]).split()],
             "signed_in_at": since, "until": since + SIGN_IN_DAYS * 86400 if since else None}
 
 
@@ -563,6 +605,9 @@ async def command(args):
             if known["signed_in"]:
                 until = f", until about {day(known['until'])}" if known["until"] else ""
                 print(f"sign-in: kept in {known['store']}{until}; scopes: {' '.join(known['scopes']) or 'unknown'}")
+                if known["missing"]:
+                    print(f"sign-in: made before the speaker asked for {', '.join(known['missing'])}: run "
+                          f"`{LOGIN_COMMAND}` again for what was played last and what is played most")
                 try:
                     print(f"library: Spotify answers, {(await playlists(http, limit=1)).total} playlists")
                 except SpotifyError as e:

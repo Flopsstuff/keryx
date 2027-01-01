@@ -120,7 +120,8 @@ Music:
     of the results was meant unless they are really different things. Never make an id up.
   - music_library: only for the user's own music, in place of the search. "Мой плейлист …": their playlists, then
     play_music with the playlist's id. "Мои любимые", "мои сохранённые": their saved tracks, then play_music with
-    the first and when now, and with each of the others and when queue.
+    the first and when now, and with each of the others and when queue. "Что я слушал недавно": recent. "Что я
+    слушаю чаще всего", "мои любимые исполнители": top_tracks or top_artists; to play them, play_music the same way.
   - mute_music: silence the music while it goes on ("выключи звук музыки"), and bring it back. This is not a pause,
     and not mute_microphone, which makes the speaker stop listening.
 - The music's loudness goes with the speaker's volume, which is yours (set_volume). While you talk it is turned down
