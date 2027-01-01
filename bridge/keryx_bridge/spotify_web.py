@@ -242,6 +242,12 @@ async def user_token(http, rejected=None):
                     f"`{LOGIN_COMMAND}`")
                 tokens.write({"lapsed": time.time()})
                 raise not_signed_in(tokens.user) from None
+            if tokens.read().get("refresh_token") != kept["refresh_token"]:
+                # signed out, or in anew, by `keryx-bridge spotify …` while Spotify answered: that is not undone
+                log("Spotify: the sign-in changed while its token was being renewed: the renewal is dropped")
+                if again:
+                    continue
+                raise not_signed_in(tokens.read())
             if answer.get("refresh_token") and answer["refresh_token"] != kept["refresh_token"]:
                 log("Spotify: a new refresh token came with the access token, and is kept")
             tokens.write(kept | {"access_token": answer["access_token"], "expires_at": ends(answer),
