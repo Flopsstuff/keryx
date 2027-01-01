@@ -18,7 +18,7 @@ voiceid = ["sherpa-onnx>=1.10"]  # who is talking: speaker embeddings (keryx_bri
 keryx-bridge = "keryx_bridge.cli:main"
 
 [tool.setuptools]
-packages = ["keryx_bridge"]
+packages = ["keryx_bridge", "keryx_bridge.providers"]
 
 [tool.setuptools.package-data]
 keryx_bridge = ["prompts/*.md", "stop_phrases.txt", "failure_phrases.txt"]
