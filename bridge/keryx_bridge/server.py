@@ -558,7 +558,7 @@ class Bridge:
 
     async def answer_console(self, line):
         """(HTTP status, answer) to a line for the board's console: what it printed, and whether that was ok."""
-        if not line or len(line) > 120 or "\n" in line:
+        if not line or len(line) > 120 or "\n" in line or "\r" in line:
             return 400, {"error": 'send {"line": "…"}, one line up to 120 characters'}
         if self.link.ws is None:
             return 503, {"error": "no board connected"}

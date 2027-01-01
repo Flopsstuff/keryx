@@ -632,7 +632,9 @@ class Board:
 
     async def run_console(self, number, line):
         """{"type":"console"}: runs the line if the firmware would run it over Wi-Fi, and sends back what it printed."""
-        if not any(line == allowed or line.startswith(allowed + " ") for allowed in REMOTE_COMMANDS):
+        # the firmware takes a CR as the end of a line too: a second line would be a command nobody checked
+        if "\r" in line or "\n" in line or \
+                not any(line == allowed or line.startswith(allowed + " ") for allowed in REMOTE_COMMANDS):
             output = "error not allowed from the bridge (only on the serial port itself)\n"
             log(f"bridge → console {line!r}: not allowed")
         else:
