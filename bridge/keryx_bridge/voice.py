@@ -267,6 +267,7 @@ async def spoken(session, headers, text, voice, rate):
                 return
             elif event["type"] == "error":
                 raise RuntimeError(f"TTS: {event.get('message')}")
+        raise RuntimeError("TTS socket closed before the audio was done")  # a clean close is not the end of it
 
 
 def add_arguments(parser, save_dir):

@@ -819,6 +819,10 @@ class Bridge:
                         await self.speaker.feed(apply_gain(pcm, gain))
                 await self.speaker.end()
                 await self.speaker.drain()
+            except Exception:
+                if audio:  # speech that broke off: the board is told that what it has is all there is
+                    await self.speaker.end()
+                raise
             finally:
                 if restore is not None:
                     await self.link.set_volume({"value": restore})
