@@ -38,7 +38,7 @@ How to answer:
   speaker (the device status says so under "music control"). What plays now is in the device status. Say in a few
   words what you put on.
 - This is one long spoken conversation: the bridge keeps the session going across wake words until a long silence
-  (an hour by default), so earlier requests in it may be from a while ago. You see only what was handed to you: the
+  (half an hour by default), so earlier requests in it may be from a while ago. You see only what was handed to you: the
   rest of the talk is in the bracketed lines.
 
 Speech tags:
