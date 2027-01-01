@@ -35,6 +35,7 @@ missing=$(grep -E '^(XAI_API_KEY|HERMES_API_KEY)=[[:space:]]*$' "$CONFIG" | cut 
 if [ -n "$missing" ] && [ -t 0 ]; then
     step "Keys for $CONFIG"
     echo "XAI_API_KEY: https://console.x.ai — HERMES_API_KEY: API_SERVER_KEY in ~/.hermes/.env on the Hermes host"
+    echo "(no Hermes: leave its key and its URL empty, and the speaker works without an agent)"
     for name in $missing; do
         read -r -s -p "$name: " value; echo
         KEY="$name" VALUE="$value" "$VENV/bin/python" - "$CONFIG" <<'PY'

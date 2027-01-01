@@ -62,7 +62,13 @@ else
     cp "$BRIDGE/keryx.toml.example" "$SETTINGS"
     echo "created from keryx.toml.example: no MCP server and no client of the bridge's own is on in it yet"
 fi
-missing=$(grep -E '^(XAI_API_KEY|HERMES_API_KEY|KERYX_BRIDGE_TOKEN)=[[:space:]]*$' "$CONFIG" | cut -d= -f1 | tr '\n' ' ' || true)
+missing=$(grep -E '^(XAI_API_KEY|KERYX_BRIDGE_TOKEN)=[[:space:]]*$' "$CONFIG" | cut -d= -f1 | tr '\n' ' ' || true)
+# the agent is an extension: without Hermes' key (and address, and an [agent] in the settings) there is none
+if grep -qE '^HERMES_API_KEY=[[:space:]]*$' "$CONFIG" && ! grep -qE '^HERMES_URL=.' "$CONFIG"; then
+    echo "note: HERMES_API_KEY is empty in $CONFIG: the speaker will work without an agent."
+    echo "      To join Hermes, fill it in (and HERMES_URL if Hermes is on another machine):"
+    echo "      bridge/README.md, \"The agent\""
+fi
 
 if [ "$SERVICE" = yes ]; then
     if ! command -v systemctl >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
