@@ -259,6 +259,14 @@ async def renew(http, store):
     code, answer, text = await ask(http, "POST", endpoint, headers=JSON, data={
         "grant_type": "refresh_token", "client_id": env("KERYX_XAI_CLIENT_ID", CLIENT_ID), "refresh_token": sent})
     if code == 200 and has_tokens(answer):
+        now = load()
+        if not store_file().exists() or now.get("refresh_token") not in (None, "", sent):
+            # signed out, or in anew, by `keryx-bridge xai …` while xAI answered: that is not undone. A store
+            # another process marked as ended is not such a change: its refresh token was the one spent here
+            log("xAI: the sign-in changed while it was being renewed: the renewal is dropped")
+            if now.get("access_token"):
+                return now
+            raise XaiError("no-credentials", gone(now))
         store = signed_in(answer, endpoint, store)
         save(store)
         log("xAI: the sign-in is renewed"
