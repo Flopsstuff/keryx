@@ -299,6 +299,15 @@ in its own voice, about half a second after the user stops. Hermes only does the
 - A conversation ends as usual (silence, a stop phrase, the end command, the stop button, a false wake), and the
   model ends it itself after a goodbye (`end_conversation`). A stop phrase is the bridge's own and acts at once;
   a goodbye in other words ("спасибо, это всё") ends it when the model has said its own.
+- All of these functions, the agent's three included, are capabilities of one registry
+  (`keryx_bridge/capabilities.py`), which describes each once: its name, its wording for the model, its arguments,
+  what carries it out, and how the conversation goes on around a call. There are three ways. What is answered at
+  once (the agent's tools, `new_session`, `end_conversation`) gives the model another turn only if it called
+  without a word, was refused, or was told to do something more. What waits a moment for the board (`set_volume`,
+  `mute_microphone`, `false_wake`) gives it one if it had not spoken, or if it did not work. What waits for a
+  player (the music's tools) always gives it one, a single turn for all such calls made together, as the tools of
+  the MCP servers do. The same registry is what [the bridge's own MCP server](#the-speaker-as-an-mcp-server) offers
+  to agents.
 - When the session with xAI cannot start, the speaker says why with a phrase recorded in advance (see
   [When a conversation cannot start](#when-a-conversation-cannot-start)).
 

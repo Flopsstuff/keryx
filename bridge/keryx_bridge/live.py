@@ -12,8 +12,9 @@ controls the model works itself, at once, without Hermes: the volume, muting the
 ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what
 played as the conversation began, and what comes next), the whole queue (get_queue), pausing, resuming and skipping
 it (music_control), playing a Spotify URI on the speaker (play_music) and muting the music while it goes on
-(mute_music). So it does the tools of the MCP servers in
-the bridge's config (mcp.py), through the bridge.
+(mute_music). All of these are capabilities of the registry (capabilities.py), which describes each once, gives
+the session its functions, carries out the model's calls and says how the conversation goes on around each (`tool`).
+The tools of the MCP servers in the settings file (mcp.py) the model calls too, through the bridge.
 Hermes gets a system prompt written for this division of labour (prompts/live-agent.md).
 
 The session is opened with a short-lived client secret that the bridge mints itself for every conversation (xai.py):
@@ -38,6 +39,7 @@ import asyncio
 import base64
 import collections
 import fnmatch
+import inspect
 import json
 import os
 import pathlib
@@ -50,6 +52,7 @@ import aiohttp
 import numpy as np
 
 from . import xai
+from .capabilities import BOARD, VOICE, Caller
 from .mcp import servers
 from .voice import (SENTENCE_END, STT_RATE, Exchange, apply_gain, dbfs, log, similar, speakable, state_file,
                     tags_closed, untagged, words)
@@ -82,82 +85,6 @@ HISTORY_CHARS = 6000  # how much of the session's earlier conversations goes int
 CHANGED = "[The user changed the request you were working on: this is the request as changed]"
 
 MINTING = set()  # client secrets being asked for, so that one a conversation stopped waiting for is not collected
-
-
-def function(name, description, **arguments):
-    return {"type": "function", "name": name, "description": description,
-            "parameters": {"type": "object", "required": list(arguments),
-                           "properties": {k: {"type": "string", "description": v} for k, v in arguments.items()}}}
-
-
-TOOLS = [
-    function("ask_hermes",
-             "Hand the user's request to the agent, which can act, look things up and use the user's data and "
-             "memory. Returns at once; the agent works in the background and its answer is spoken to the user "
-             "automatically.",
-             request="The user's whole request restated completely: every name, number, constraint and correction "
-                     "they gave."),
-    function("steer_hermes",
-             "Change, extend or redirect the task the agent is already working on (\"actually make it Thursday\", "
-             "\"also check the logs\") instead of starting a new one.",
-             message="The user's change, restated completely."),
-    function("cancel_hermes",
-             "Stop the task the agent is working on, only when the user wants it stopped with nothing in its place."),
-    function("new_session",
-             "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
-             "conversation and the earlier ones, is forgotten by you and by the agent, and a task under way is "
-             "stopped. What the agent keeps in its long-term memory stays. The conversation goes on.",
-             also="What else the user asked for in the same utterance, restated completely; empty when nothing. You "
-                  "get a turn to do it."),
-    function("end_conversation",
-             "Stop listening once your goodbye has been said. Call it in the same turn as a short goodbye, only when "
-             "the user has made clear the conversation is over."),
-]
-# what the speaker does itself, at once, without the agent; each is offered only when the board can do it
-VOLUME = function("set_volume",
-                  "Change how loud the speaker is, right away. The volume goes from 0 to 100 in steps of half a "
-                  "decibel: 10 is a clear step louder or quieter.",
-                  level="The new volume, 0 to 100, or a change from the present one such as +10 or -10.")
-MUTE = function("mute_microphone",
-                "Turn the microphone off, so that the speaker hears nothing, not even its wake word, until it is "
-                "unmuted or the time is up. It goes off once your goodbye has been said.",
-                minutes="For how many minutes; 0 for until someone unmutes it.")
-FALSE_WAKE = function("false_wake",
-                      "The user says the speaker woke up by mistake, that nobody called it: marks the wake that "
-                      "started this conversation as false, for training the wake word, and stops listening once you "
-                      "have confirmed it in a few words.")
-NOW_PLAYING = function("now_playing",
-                       "What music the speaker is playing right now, as far as it is known: whether anything plays "
-                       "and for how long, the title, artist and album, how far into the track it is, the playlist "
-                       "and the program it comes from; or that a track is paused there (\"paused\": true), with "
-                       "nothing sounding. With Spotify also what comes next: \"next\", the next few tracks, and "
-                       "\"queued\", how many there are after the current one. The answer has only what is known.")
-# the music's own controls (music.py): offered when the bridge plays music
-MUSIC = [
-    function("get_queue",
-             "The whole queue of the music on this speaker, in the order it will play: what plays now, then every "
-             "track after it with its title, artist and Spotify URI, up to 30 (it says when there are more). Tracks "
-             "the user added to the queue come first (\"from\": \"queue\"), then the rest of the album or "
-             "playlist that plays (\"from\": \"context\"), then what Spotify adds by itself once that is over "
-             "(\"from\": \"autoplay\"). Only Spotify on this speaker has a queue."),
-    function("music_control",
-             "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
-             "track or go back to the previous one, turn shuffle on or off. The answer says what came of it and "
-             "which track it is now.",
-             action="One of: pause, resume, next, previous, shuffle_on, shuffle_off."),
-    function("play_music",
-             "Play something from Spotify on this speaker, or add it to the queue: a track, an album, an artist or "
-             "a playlist, by its Spotify URI. You get the URI from Spotify's search or the user's playlists first; "
-             "never make one up.",
-             uri="The Spotify URI: spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or "
-                 "spotify:playlist:<ID>.",
-             when="now to play it at once, in place of what plays; queue to add a track after what plays."),
-    function("mute_music",
-             "Silence the music without stopping it: it goes on playing, unheard, until it is unmuted, and your own "
-             "voice is not affected. For \"выключи звук музыки\", \"приглуши совсем\"; not for pausing "
-             "(music_control), and not the microphone (mute_microphone, which stops the speaker listening).",
-             mute="on to silence the music, off to bring it back."),
-]
 
 
 def web_search(args):
@@ -553,14 +480,9 @@ class LiveConversation:
         return prompt
 
     def session_update(self, voice):
-        board = self.app.board
-        tools = TOOLS + [tool for tool, able in ((VOLUME, hasattr(board, "set_volume")),
-                                                 (MUTE, getattr(board, "mute_for", None)),
-                                                 (FALSE_WAKE, getattr(board, "label_wake", None)),
-                                                 (NOW_PLAYING, getattr(board, "now_playing", None))) if able]
-        tools += [tool for tool in MUSIC if tool["name"] != "get_queue" or getattr(board, "music_queue", None)] \
-            if getattr(board, "music_control", None) else []
-        tools += web_search(self.args) + servers.functions()
+        # the speaker's own abilities and the agent's (capabilities.py: what is there right now), xAI's web
+        # search, then the tools of the MCP servers that answer
+        tools = self.app.capabilities.functions() + web_search(self.args) + servers.functions()
         detection = {"type": "server_vad", "silence_duration_ms": self.args.live_silence}
         if self.args.live_threshold is not None:
             detection["threshold"] = self.args.live_threshold
@@ -941,79 +863,30 @@ class LiveConversation:
     # ------------------------------------------------------------ the agent
 
     def tool(self, call):
-        """A tool call of the model's, answered at once: Hermes works in the background."""
+        """A tool call of the model's. Never waits: Hermes works in the background, and so does whatever else takes
+        time. What the speaker and the agent can do is in the registry (capabilities.py), where each capability also
+        says which of three ways the conversation goes on around a call of it (AT_ONCE, BOARD, SLOW); this is the
+        one place that applies them. The tools of the MCP servers are beside it (`service`)."""
         name, call_id = call.get("name"), call.get("call_id")
         try:
             arguments = json.loads(call.get("arguments") or "{}")
         except (TypeError, ValueError):
             arguments = {}
         arguments = arguments if isinstance(arguments, dict) else {}
-        text = str(arguments.get("request") or arguments.get("message") or "").strip()
         log(f"xAI → tool {name}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})", self)
-        if name == "ask_hermes" and not text:
-            output = {"error": "No request given."}
-        elif name == "ask_hermes" and self.working:
-            output = {"status": "busy", "note": "The task already running was not replaced and this request was not "
-                                                "started. If it changes that task call steer_hermes; otherwise wait "
-                                                "for its result."}
-        elif name == "ask_hermes":
-            self.delegate(text)
-            output = {"status": "working"}
-        elif name == "steer_hermes" and not text:
-            output = {"error": "No change given."}
-        elif name == "steer_hermes" and not self.working:
-            # the task it means is over, its answer said: what the user adds to it is the next task, and the latest
-            # of the conversation, which goes with every request, says what it adds to
-            log("no task is running: the change is taken as a new task", self)
-            self.delegate(text)
-            output = {"status": "working", "note": "The earlier task was already finished, so this was started as a "
-                                                   "new one."}
-        elif name == "steer_hermes":
-            self.drop_task("the user changed it")
-            self.delegate(text, changed=True)
-            output = {"status": "steered"}
-        elif name == "cancel_hermes":
-            if self.working:
-                self.note("[The user cancelled the previous request while you were working on it]")
-            self.drop_task("the user cancelled it")
-            output = {"status": "cancelled"}
-        elif name == "new_session":
-            stopped = self.working
-            self.forget()
-            also = str(arguments.get("also") or "").strip()
-            output = {"status": "new session", **({"note": "The task under way was stopped."} if stopped else {}),
-                      **({"now": f"Do what else the user asked for, unless you already have: {also}"} if also else {})}
-        elif name == "end_conversation":
-            self.end_after_answer = "the model ended it"  # once what is being said, the goodbye, has been played
-            output = {"status": "ending"}
-        elif name in ("set_volume", "mute_microphone", "false_wake"):
-            self.spawn(self.device(name, call_id, arguments, len(words(self.said_now)) >= 2))
-            return  # answered when the board has
-        elif name == "now_playing" and getattr(self.app.board, "now_playing", None):
-            self.calling += 1
-            self.spawn(self.music_tool(call_id, name, self.app.board.now_playing()))
-            return  # answered when PipeWire and the player have
-        elif name == "get_queue" and getattr(self.app.board, "music_queue", None):
-            self.calling += 1
-            self.spawn(self.music_tool(call_id, name, self.app.board.music_queue()))
-            return  # answered when the player has
-        elif name in ("music_control", "play_music", "mute_music") and getattr(self.app.board, "music_control", None):
-            said = lambda key: str(arguments.get(key) or "").strip().lower()  # noqa: E731
-            if name == "music_control":
-                action, uri = said("action").replace(" ", "_"), None
-                known = action in ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off")
-            elif name == "play_music":
-                action, uri = "queue" if said("when") == "queue" else "play", str(arguments.get("uri") or "").strip()
-                known = True
-            else:
-                action, uri = {"on": "mute", "off": "unmute"}.get(said("mute")), None
-                known = action is not None
-            if known:
+        registry = self.app.capabilities
+        capability = registry.offered(VOICE).get(name)
+        spoke = len(words(self.said_now)) >= 2  # the model has said what it is doing, in the turn it called in
+        if capability is not None:
+            answer = registry.start(capability, Caller(conversation=self), arguments)
+            if capability.pattern == BOARD:
+                self.spawn(self.device(name, call_id, answer, spoke))
+                return  # answered when the board has
+            if inspect.isawaitable(answer):  # SLOW, with nothing wrong in what was asked
                 self.calling += 1
-                self.spawn(self.music_tool(call_id, name, self.app.board.music_control(action, uri)))
+                self.spawn(self.awaited(call_id, name, answer))
                 return  # answered when the player has
-            output = {"error": "action is one of pause, resume, next, previous, shuffle_on, shuffle_off"
-                      if name == "music_control" else "mute is on or off"}
+            output = answer  # AT_ONCE, or what is wrong with a SLOW one's arguments
         elif name in servers.offered():
             self.calling += 1
             self.spawn(self.service(name, call_id, arguments))
@@ -1024,37 +897,17 @@ class LiveConversation:
         self.post({"type": "conversation.item.create",
                    "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}})
         refused = "error" in output or output.get("status") == "busy"
-        if (len(words(self.said_now)) < 2 or refused or "now" in output) and name != "end_conversation":
+        if (not spoke or refused or "now" in output) and not (capability is not None and capability.final):
             # a tool called in silence: the model gets a turn to say what it is doing. And one after a call that was
-            # not carried out, whatever it has said: it has just promised the user something that is not happening
+            # not carried out, whatever it has said: it has just promised the user something that is not happening.
+            # Not after the end of the conversation (`final`): once the goodbye being said has been played, it is over
             self.owed = True
 
-    async def device(self, name, call_id, arguments, spoke):
-        """What the speaker does itself: the volume, the microphone, the wake log."""
-        board = self.app.board
+    async def device(self, name, call_id, work, spoke):
+        """The answer to a BOARD capability, what the speaker does itself (the volume, the microphone, the wake
+        log), once the board has answered: `work` is what the handler gave to wait for."""
         try:
-            if name == "set_volume":
-                level = re.fullmatch(r"([+\-−]?)(\d{1,3})", str(arguments.get("level") or "").replace(" ", ""))
-                if not level:
-                    output = {"error": "level is a volume from 0 to 100, or a change such as +10 or -10"}
-                else:
-                    number = min(100, int(level[2]))
-                    message = {"delta": -number if level[1] in ("-", "−") else number} if level[1] \
-                        else {"value": number}
-                    volume = await board.set_volume(message)
-                    output = {"volume": volume} if volume is not None else {"error": "the speaker did not answer"}
-            elif name == "mute_microphone":
-                try:
-                    minutes = max(0.0, float(str(arguments.get("minutes") or 0).replace(",", ".")))
-                except ValueError:
-                    minutes = 0.0
-                self.mute_after = minutes * 60
-                output = {"status": "the microphone goes off once your goodbye has been said"}
-            else:
-                wake = await board.label_wake("false")
-                if wake:
-                    self.end_after_answer = "a false wake, the user said"
-                output = {"labelled": wake["id"]} if wake else {"error": "there is no wake to label"}
+            output = await work if inspect.isawaitable(work) else work
         except Exception as e:  # noqa: BLE001 - the model hears that it did not work
             log(f"ERROR in {name}: {e!r}", self)
             output = {"error": str(e)[:200]}
@@ -1064,9 +917,9 @@ class LiveConversation:
         if not spoke or "error" in output:  # as in tool(): what it said was done was not
             self.owed = True
 
-    async def music_tool(self, call_id, name, work):
-        """What music plays now, or an order to it (music.py). As with a service's tool, the model speaks once it
-        has the answer. (Not named `playing`: that is whether Keryx's own speech is coming out of the speaker.)"""
+    async def awaited(self, call_id, name, work):
+        """The answer to a SLOW capability: what music plays now, or an order to it (music.py). As with a service's
+        tool, the model speaks once it has the answer."""
         try:
             try:
                 output = await work

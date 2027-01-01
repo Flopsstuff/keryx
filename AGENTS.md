@@ -157,6 +157,32 @@ notes, voice ID, the request to Hermes), the settings and the log. A conversatio
 microphone, a speaker and a board — which `server.py` supplies for the board on its WebSocket; the bridge knows one
 kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py` speak the same protocol to it).
 
+What the speaker can do is described once, in the registry of capabilities (`keryx_bridge/capabilities.py`): a
+`Capability` is a name, a description, its arguments, a handler `(bridge, caller, arguments)`, who sees it and
+whether it is there right now (music only on a bridge that plays any, the wake log's only while one is kept). The
+registry has two faces and no third: inward, `Registry.functions()` is the voice model's `tools` and
+`LiveConversation.tool()` carries out its calls; outward, `keryx_bridge/mcpserver.py` offers `Registry.tools()` as
+the bridge's own MCP server and `Registry.call()` carries out a client's. The HTTP endpoints, the `keryx-bridge`
+commands and the shell scripts at the root stay, for people, over the same code: an `http_…` handler and the
+capability of the same thing both call one method (`Link.set_volume`, `Bridge.mute`, `Bridge.answer_say`,
+`Assistant.end_conversation`, `Music.control`, …; those named `answer_…` give the HTTP status and the answer). To
+add an ability, add a capability; never describe one a second time elsewhere. Three things about them are easy to
+break:
+- the voice model's wording. Its functions' names, descriptions and argument texts were tuned by ear on the speaker
+  and must come out of the registry exactly as they are, in the same order: a reworded description changes how the
+  model behaves. Where a text does not fit a client outside ("once your goodbye has been said"), the capability
+  has a second description (`outside_description`, `outside_arguments`): do not blur the model's. Compare the
+  `tools` of `session_update()` before and after any change there;
+- who gets a turn after a tool call, which each capability says as its `pattern` and `tool()` alone applies:
+  `AT_ONCE` (answered at once; a turn only if the model called without a word, was refused, or got a `now`, and
+  never after `end_conversation`), `BOARD` (answered when the board has; a turn if the model had not spoken, or on
+  an error), `SLOW` (waits for a player; counted in `calling`, and one turn after all such calls, as after the
+  tools of the MCP servers, which stay beside the registry in `service()`);
+- who is calling. A handler gets a `Caller`: the conversation whose voice model calls, or the name of a client
+  outside. `end_conversation` and `mute_microphone` are the model's own goodbye in a conversation and an order from
+  outside otherwise; from outside the mute waits for the answer in progress to be said (`mute_after`), because the
+  board ends the conversation when it mutes, and the agent calls it in the middle of the answer it is giving.
+
 The settings file (`keryx_bridge/settings.py`: `keryx.toml` beside the config file, so
 `~/.config/keryx/keryx.toml`, or `KERYX_SETTINGS`) says what is joined to the bridge: `[mcp.<name>]`, the MCP
 servers for the voice model (what `mcp.json` held, which is no longer read); `[clients.<name>]` with `token_env`,

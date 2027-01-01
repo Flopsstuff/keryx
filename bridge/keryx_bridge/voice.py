@@ -13,11 +13,14 @@ A conversation works through three adapters, which server.py supplies for the bo
 - a speaker: `name`, `rate` (what the speech comes at), `first_sound`, `sounding` ([start, end] microphone frames),
   `underflows`, async `feed(pcm)`, async `end()`, async `drain()`, `clear()` (seconds dropped) and `queued()`
   (seconds not yet played);
-- a board: `sound(name, conversation)` for the board's own sounds, `listen_stop(conversation)`, and what else it
-  can do (its volume, its status lines, the music: server.py's Link).
+- a board: `sound(name, conversation)` for the board's own sounds, `listen_stop(conversation)`, and what it knows
+  of itself (its volume, its status lines, a line on the music: server.py's Link).
+What the voice model can call in a conversation, the speaker's own abilities and the agent's, comes as a registry of
+capabilities (capabilities.py).
 
 Settings (see bridge.env.example) come from the process environment, then from the first config file found:
-$KERYX_CONFIG, ~/.config/keryx/bridge.env, or the repository's .env in a development checkout.
+$KERYX_CONFIG, ~/.config/keryx/bridge.env, or the repository's .env in a development checkout. What is joined to the
+bridge (MCP servers, the clients of its own MCP server) is in the settings file beside it, keryx.toml (settings.py).
 """
 
 import asyncio
@@ -390,12 +393,13 @@ class Exchange:
 class Assistant:
     """Conversations and Hermes around one microphone, speaker and board."""
 
-    def __init__(self, args, mic, speaker, board, session):
+    def __init__(self, args, mic, speaker, board, session, capabilities):
         self.args = args
         self.mic = mic
         self.speaker = speaker
         self.board = board
         self.session = session
+        self.capabilities = capabilities  # what the voice model can call: the registry (capabilities.py)
         # the API key: text-to-speech outside a conversation, the wake check; the live session asks xai.py
         self.xai = {"Authorization": f"Bearer {env('XAI_API_KEY')}"}
         self.hermes = {"Authorization": f"Bearer {env('HERMES_API_KEY')}"}

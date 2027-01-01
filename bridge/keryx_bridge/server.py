@@ -86,6 +86,7 @@ import numpy as np
 from aiohttp import web
 
 from .announce import Announcer
+from .capabilities import Registry
 from .mcp import servers
 from .music import Music
 from .voice import CONFIG, PACKAGE, STT_RATE, Assistant, apply_gain, dbfs, env, log, spoken, untagged
@@ -180,13 +181,10 @@ class Link:
         self.mute_changed = asyncio.Event()
         self.console_waiting = {}  # id -> future of the board's output
         self.console_id = 0
-        # what the bridge can do besides: the voice model's own controls (live.py), set by the Bridge
+        # what a conversation needs of the bridge besides, set by the Bridge. (What the voice model can call is not
+        # here: that is the registry of capabilities.)
         self.mute_for = None  # async (value, seconds or None) -> the state the board reports
-        self.label_wake = None  # async (label) -> the wake it labelled, or None
-        self.now_playing = None  # async () -> what music plays, as far as it is known (music.py)
-        self.music_line = None  # () -> the same as one line for a prompt
-        self.music_control = None  # async (action, uri) -> what came of an order to the music, or of muting it
-        self.music_queue = None  # async () -> what plays and every track queued after it
+        self.music_line = None  # () -> what music plays, as one line for a prompt; None when the bridge plays none
 
     async def send(self, message, conversation=None):
         if self.ws is None or self.ws.closed:
@@ -216,7 +214,7 @@ class Link:
                          if self.muted and self.muted_until else "")
                 lines.append(f"microphone: {'muted' + until if self.muted else 'on'}")
         # after the lines that never change, so that those stay the same from one request to the next
-        return (lines + BRIDGE_LINES + (MUSIC_LINES if self.music_control is not None else [])
+        return (lines + BRIDGE_LINES + (MUSIC_LINES if self.music_line is not None else [])
                 + ([f"music playing from this speaker now: {self.music_line()}"]
                    if self.ws is not None and self.music and self.music_line is not None else []))
 
@@ -350,7 +348,9 @@ class Bridge:
         self.mic = BoardMic()
         self.link = Link()
         self.speaker = BoardSpeaker(self.link, self.mic, args.tts_rate, 10 ** (args.gain / 20))
-        self.assistant = Assistant(args, self.mic, self.speaker, self.link, session)
+        # what the speaker can do, described once: the voice model's functions, the MCP server's tools
+        self.capabilities = Registry(self)
+        self.assistant = Assistant(args, self.mic, self.speaker, self.link, session, self.capabilities)
         self.say_lock = asyncio.Lock()
         self.unmute_task = None
         self.saved_log_task = None  # a reference, so that the task is not collected while it runs
@@ -359,10 +359,7 @@ class Bridge:
         self.link.mute_for = self.mute
         self.music = Music(self.link, self.authorized)
         if self.music.command is not None:
-            self.link.now_playing, self.link.music_line = self.music.now_playing, self.music.line
-            self.link.music_control, self.link.music_queue = self.music.control, self.music.queue
-        if self.wakelog is not None:
-            self.link.label_wake = lambda label: asyncio.to_thread(self.wakelog.label, label, None)
+            self.link.music_line = self.music.line  # by which the music's capabilities are offered, too
         self.keyterms = [k.strip() for k in args.wake_keyterms.split(",") if k.strip()]
         self.wake_checks = set()  # running checks, so that the tasks are not collected
         self.wake_at = None  # (when, microphone frame) of the latest wake message: where its clip ends
@@ -431,21 +428,33 @@ class Bridge:
                     conv.task.cancel()
         return ws
 
-    # ------------------------------------------------------------ HTTP control, for Hermes and for tests
+    # ------------------------------------------------------------ HTTP control, for people and for tests
+    #
+    # An `http_…` handler reads the request; what it asks for is done by a method that a capability of the
+    # registry (capabilities.py) calls too. Those named `answer_…` give (HTTP status, answer), the answer with
+    # "error" in it when the status is not 200: the endpoint sends both, a capability passes the answer on.
 
     def authorized(self, request):
         given = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         return secrets.compare_digest(given, self.token)
 
+    def talking(self):
+        """The conversation under way, or None."""
+        return None if self.assistant.idle() else self.assistant.conversation
+
+    async def state(self):
+        """What the speaker is doing now, with nothing in it that names the board or the session: the
+        `speaker_status` capability. GET <path>/status adds the board's id and the Hermes session to it."""
+        return {"connected": self.link.ws is not None, "firmware": self.link.firmware, "volume": self.link.volume,
+                "muted": self.link.muted, "muted_until": self.link.muted_until,
+                "conversation": not self.assistant.idle(), "music": self.music.sounding,
+                "now_playing": await self.music.now_playing()}
+
     async def http_status(self, request):
         if not self.authorized(request):
             return web.json_response({"error": "bad token"}, status=401)
-        return web.json_response({"connected": self.link.ws is not None, "id": self.link.id,
-                                  "firmware": self.link.firmware, "volume": self.link.volume,
-                                  "muted": self.link.muted, "muted_until": self.link.muted_until,
-                                  "conversation": not self.assistant.idle(),
-                                  "music": self.music.sounding,
-                                  "now_playing": await self.music.now_playing(),
+        state = await self.state()
+        return web.json_response({"connected": state.pop("connected"), "id": self.link.id, **state,
                                   "hermes_session": self.assistant.session_id,
                                   "hermes_idle_s": round(time.time() - self.assistant.last_active)})
 
@@ -478,12 +487,17 @@ class Bridge:
         if not isinstance(body, dict) or not isinstance(body.get("value"), bool):
             return web.json_response({"error": 'send {"value": true|false} and optionally {"for": seconds}'},
                                      status=400)
+        status, answer = await self.answer_mute(body["value"], body.get("for"))
+        return web.json_response(answer, status=status)
+
+    async def answer_mute(self, value, seconds=None):
+        """(HTTP status, answer) to an order to mute or unmute the microphone now, for `seconds` when given."""
         if self.link.ws is None:
-            return web.json_response({"error": "no board connected"}, status=503)
-        muted = await self.mute(body["value"], body.get("for"))
+            return 503, {"error": "no board connected"}
+        muted = await self.mute(value, seconds)
         if muted is None:
-            return web.json_response({"error": "the board did not answer (firmware without mute?)"}, status=504)
-        return web.json_response({"muted": muted, "muted_until": self.link.muted_until})
+            return 504, {"error": "the board did not answer (firmware without mute?)"}
+        return 200, {"muted": muted, "muted_until": self.link.muted_until}
 
     async def mute(self, value, seconds=None):
         """Mutes or unmutes the microphone, for `seconds` when given (the bridge's timer); the state the board
@@ -535,18 +549,20 @@ class Bridge:
             body = await request.json()
         except json.JSONDecodeError:
             body = {}
-        line = str(body.get("line", "")).strip() if isinstance(body, dict) else ""
+        status, answer = await self.answer_console(str(body.get("line", "")).strip() if isinstance(body, dict) else "")
+        return web.json_response(answer, status=status)
+
+    async def answer_console(self, line):
+        """(HTTP status, answer) to a line for the board's console: what it printed, and whether that was ok."""
         if not line or len(line) > 120 or "\n" in line:
-            return web.json_response({"error": 'send {"line": "…"}, one line up to 120 characters'}, status=400)
+            return 400, {"error": 'send {"line": "…"}, one line up to 120 characters'}
         if self.link.ws is None:
-            return web.json_response({"error": "no board connected"}, status=503)
+            return 503, {"error": "no board connected"}
         output = await self.link.console(line, timeout=70 if line.startswith(("top", "ota")) else 15)
         if output is None:
-            return web.json_response({"error": "the board did not answer (firmware without the console?)"},
-                                     status=504)
+            return 504, {"error": "the board did not answer (firmware without the console?)"}
         last = output.strip().splitlines()[-1] if output.strip() else ""
-        return web.json_response({"output": output, "ok": not last.startswith("error") and
-                                  not last.startswith("unknown command")})
+        return 200, {"output": output, "ok": not last.startswith("error") and not last.startswith("unknown command")}
 
     async def http_wake_clip(self, request):
         """POST from the board, the body the wake word's last 3 s of audio: kept in the wake log."""
@@ -666,13 +682,20 @@ class Bridge:
         """GET ?count=N: the latest wakes in the wake log, newest first."""
         if not self.authorized(request):
             return web.json_response({"error": "bad token"}, status=401)
-        if self.wakelog is None:
-            return web.json_response({"error": "the wake log is off (--no-wakes)"}, status=409)
         try:
             count = max(1, min(100, int(request.query.get("count", "10"))))
         except ValueError:
-            return web.json_response({"error": "count is a number"}, status=400)
-        return web.json_response(await asyncio.to_thread(self.wakelog.recent, count))
+            count = None
+        status, answer = await self.answer_wakes(count)
+        return web.json_response(answer, status=status)
+
+    async def answer_wakes(self, count):
+        """(HTTP status, answer) to a question for the latest `count` wakes of the wake log (None: not a number)."""
+        if self.wakelog is None:
+            return 409, {"error": "the wake log is off (--no-wakes)"}
+        if count is None:
+            return 400, {"error": "count is a number"}
+        return 200, await asyncio.to_thread(self.wakelog.recent, count)
 
     async def http_wake_label(self, request):
         """POST {"label": "false"|"true"|null, "id": …}: labels a wake in the wake log, the latest without an id."""
@@ -685,12 +708,22 @@ class Bridge:
         if not isinstance(body, dict) or body.get("label") not in LABELS or \
                 not isinstance(body.get("id", ""), str):
             return web.json_response({"error": 'send {"label": "false"|"true"|null, "id": "…"}'}, status=400)
+        status, answer = await self.answer_wake_label(body["label"], body.get("id") or None)
+        return web.json_response(answer, status=status)
+
+    async def answer_wake_label(self, label, wake_id=None):
+        """(HTTP status, answer) to an order to label a wake: the wake as it is then."""
         if self.wakelog is None:
-            return web.json_response({"error": "the wake log is off (--no-wakes)"}, status=409)
-        wake = await asyncio.to_thread(self.wakelog.label, body["label"], body.get("id") or None)
+            return 409, {"error": "the wake log is off (--no-wakes)"}
+        wake = await self.label_wake(label, wake_id)
         if wake is None:
-            return web.json_response({"error": "no such wake"}, status=404)
-        return web.json_response(wake)
+            return 404, {"error": "no such wake"}
+        return 200, wake
+
+    async def label_wake(self, label, wake_id=None):
+        """Labels a wake in the wake log ("false", "true" or None to take the label off), the latest without an id;
+        the wake, or None when there is none. The voice model's `false_wake` is this too."""
+        return await asyncio.to_thread(self.wakelog.label, label, wake_id)
 
     async def http_end(self, request):
         """POST, optionally {"now": true}: ends the conversation, once the answer in progress has been played or at
@@ -703,9 +736,14 @@ class Bridge:
             body = None
         if not isinstance(body, dict) or not isinstance(body.get("now", False), bool):
             return web.json_response({"error": 'send nothing, or {"now": true|false}'}, status=400)
-        when = self.assistant.end_conversation(now=body.get("now", False))
+        status, answer = self.answer_end(body.get("now", False))
+        return web.json_response(answer, status=status)
+
+    def answer_end(self, now=False):
+        """(HTTP status, answer) to the end command: whether there was a conversation, and when it ends."""
+        when = self.assistant.end_conversation(now=now)
         log(f"end command: {when or 'no conversation'}")
-        return web.json_response({"conversation": when is not None, "ends": when})
+        return 200, {"conversation": when is not None, "ends": when}
 
     async def http_say(self, request):
         """POST {"text": "…"}: says it on the board; answers once the board has played it."""
@@ -718,24 +756,29 @@ class Bridge:
         text = str(body.get("text", "")).strip() if isinstance(body, dict) else ""
         volume = body.get("volume") if isinstance(body, dict) else None
         delta = body.get("volume_delta") if isinstance(body, dict) else None
+        status, answer = await self.answer_say(text, volume, delta)
+        return web.json_response(answer, status=status)
 
+    async def answer_say(self, text, volume=None, delta=None):
+        """(HTTP status, answer) to an order to say `text` on the board, at `volume` (0..100) or `delta` steps
+        from the board's when one is given: how many seconds of speech it was, once it has been played."""
         def number(v, low, high):
             return v is None or (isinstance(v, int) and not isinstance(v, bool) and low <= v <= high)
 
         if (not text or len(text) > 2000 or not number(volume, 0, 100) or not number(delta, -100, 100) or
                 (volume is not None and delta is not None)):
-            return web.json_response({"error": 'send {"text": "…"}, up to 2000 characters, and optionally '
-                                      '{"volume": 0..100} or {"volume_delta": ±n}'}, status=400)
+            return 400, {"error": 'send {"text": "…"}, up to 2000 characters, and optionally '
+                                  '{"volume": 0..100} or {"volume_delta": ±n}'}
         if self.link.ws is None:
-            return web.json_response({"error": "no board connected"}, status=503)
+            return 503, {"error": "no board connected"}
         if delta is not None and self.link.volume is not None:
             volume = max(0, min(100, self.link.volume + delta))
         try:
             seconds = await asyncio.wait_for(self.say(text, volume), 180)
         except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError) as e:
             log(f"say: failed: {type(e).__name__}: {e}")  # not its repr: a refused handshake's has the API key
-            return web.json_response({"error": f"could not say it: {e}"}, status=502)
-        return web.json_response({"said_s": round(seconds, 1)})
+            return 502, {"error": f"could not say it: {e}"}
+        return 200, {"said_s": round(seconds, 1)}
 
     async def say(self, text, volume=None, from_agent=False):
         """Speaks text on the board outside the conversation's own answers; returns seconds of speech.
