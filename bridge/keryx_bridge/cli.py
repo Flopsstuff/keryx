@@ -2,7 +2,8 @@
 
   keryx-bridge run [options]     the bridge itself (what the systemd service runs)
   keryx-bridge check             settings, the prompts, voice ID, Hermes and xAI (a client secret for a
-                                 conversation, by which credential; text-to-speech), without a board
+                                 conversation, by which credential; text-to-speech), the settings file (keryx.toml)
+                                 with its MCP servers and the clients of the bridge's own, without a board
   keryx-bridge xai login|status|logout|secret   the bridge's own sign-in to the xAI subscription, which the
                                  conversations then run on; `secret` mints a client secret and says how
   keryx-bridge phrases [--refresh]   what the speaker says when a conversation cannot start: record the
@@ -45,8 +46,9 @@ import aiohttp
 
 from . import __version__, phrases, spotify_web, xai
 from .announce import settings as ntfy_settings
-from .mcp import config_path, servers
+from .mcp import servers
 from .server import add_server_arguments, serve
+from .settings import EXAMPLE, as_toml, old_mcp_config, settings
 from .voice import CONFIG, PACKAGE, TTS, add_arguments, duration, env, finish_arguments
 from .voice import config_path as setting_path
 from .voiceid import VoiceID
@@ -163,12 +165,8 @@ async def check_services():
         print(f"  --   recorded phrases for a conversation that cannot start: {len(recorded)} of {len(texts)} in "
               f"{said.folder}" + ("" if len(recorded) == len(texts) else
                                   " (the bridge records the rest when it starts, or `keryx-bridge phrases`)"))
-        await servers.refresh(session)
-        if not servers.servers:
-            print(f"  --   no MCP servers for the voice model: {config_path()}")
-        for server in servers.servers:
-            report(server.error is None and bool(server.tools), f"MCP {server.name}", server.error or
-                   f"{server.url}, tools: {', '.join(t['name'] for t in server.tools) or 'none is allowed'}")
+        await servers.refresh(session)  # reads the settings file, and asks the MCP servers it names
+        check_settings(report)
         url, headers = ntfy_settings()
         if not url:
             print("  --   ntfy announcements off: no KERYX_NTFY_URL")
@@ -180,6 +178,46 @@ async def check_services():
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 report(False, "ntfy announcements", f"{url}: {e!r}")
     return ok
+
+
+def check_settings(report):
+    """The settings file (settings.py) and what it joins to the bridge: the MCP servers for the voice model, as they
+    answered just now, and the clients of the bridge's own MCP server, by name."""
+    if settings.error:
+        report(False, "settings file", f"{settings.path}: {settings.error}")
+    elif settings.stamp[1] is None:
+        print(f"  --   no settings file {settings.path}: copy {EXAMPLE} there to join MCP servers and agents")
+    else:
+        report(not settings.problems, "settings file", "; ".join([str(settings.path)] + settings.problems))
+    if not settings.mcp:
+        print("  --   no MCP servers for the voice model: no [mcp.<name>] in the settings file")
+    made = {server.name: server for server in servers.servers}
+    for name in settings.mcp:
+        server = made.get(name)
+        if server is None:
+            report(False, f"MCP {name}", "its table needs a url with http:// or https://, and lists of tool names")
+        else:
+            report(server.error is None and bool(server.tools), f"MCP {name}", server.error or
+                   f"{server.url}, tools: {', '.join(t['name'] for t in server.tools) or 'none is allowed'}")
+    if old := old_mcp_config():
+        if settings.mcp:
+            print(f"  --   {old} is no longer read and can be deleted: the settings file has the MCP servers")
+        else:
+            try:
+                tables = as_toml(json.loads(old.read_text()))
+            except (OSError, ValueError, AttributeError) as e:
+                tables = f"# (it could not be read: {e})"
+            report(False, "MCP servers", f"{old} is no longer read. Put its servers into {settings.path} as below, "
+                                         f"then delete it:\n\n{tables}\n")
+    if not settings.clients:
+        print("  --   the bridge's own MCP server is off: no [clients.<name>] in the settings file")
+    for name, client in settings.clients.items():
+        why = client.shut_out(env("KERYX_BRIDGE_TOKEN", ""))
+        report(why is None, f"client {name} of the bridge's MCP server", why or f"token in {client.token_env}")
+    for what, table in (("agent", settings.agent), ("music", settings.music)):
+        if table:
+            print(f"  --   [{what}] of the settings file, kept and not acted on yet: "
+                  f"{json.dumps(table, ensure_ascii=False)}")
 
 
 async def control(method, path, body=None, timeout=10):

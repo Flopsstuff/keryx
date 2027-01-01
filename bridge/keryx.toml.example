@@ -1,0 +1,49 @@
+# What the speaker is made of: the parts joined to the bridge. install.sh copies this file to
+# ~/.config/keryx/keryx.toml (beside bridge.env); in a development checkout it is keryx.toml beside the repository's
+# .env; KERYX_SETTINGS names another place. The bridge reads it again whenever it changes, without a restart.
+#
+# No secret belongs here. Where a part needs a token, its table names the setting that holds it (token_env), and
+# that setting goes into bridge.env, which the bridge reads when it starts: after adding a token there, restart it.
+#
+# `keryx-bridge check` shows what this file switches on and whether each part answers.
+
+# --- MCP servers for the voice model ------------------------------------------------------------------------------
+# Tools the voice model calls itself, in the middle of a conversation, without the agent: lights, a thermostat,
+# anything that answers at once. One table a server; its name goes in front of its tools (hue__set_light) and into
+# the model's prompt. bridge/README.md, "MCP servers for the voice model".
+#
+#[mcp.hue]
+#url = "http://127.0.0.1:4830/mcp"        # the server's Streamable HTTP endpoint
+#token_env = "HUEMCP_TOKEN"               # the setting in bridge.env with its bearer token; leave out if it wants none
+#tools = ["get_home", "set_light", "activate_scene"]   # what the model may call, names or patterns ("set_*");
+#                                                      # nothing else of the server is offered
+#context = ["get_home"]                   # tools called without arguments as a conversation starts: their answers
+#                                         # go into the model's prompt, so that it knows the rooms and the lights
+#hint = "The lights at home: on and off, brightness, colour, scenes"   # what it is for, for the model's prompt
+#timeout = 20                             # seconds an answer may take (10 without it)
+
+# --- Clients of the bridge's own MCP server -----------------------------------------------------------------------
+# The bridge is an MCP server too, at http://<this machine>:8765/keryx/mcp: the speaker as tools (set_volume,
+# mute_microphone, say, end_conversation, speaker_status, the music, …) for the agent and for any other program
+# that is to work the speaker, on this machine or another. One table a client, with the setting in bridge.env that
+# holds the token it sends as `Authorization: Bearer …`; make one with
+#     python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+# The board's token (KERYX_BRIDGE_TOKEN) does not open this server, and must not be given to a client. With no
+# client here the server lets nobody in. bridge/README.md, "The speaker as an MCP server".
+# What a client may do is not told apart yet: every client sees every tool. Its rights will be said in its table.
+#
+#[clients.hermes]
+#token_env = "KERYX_CLIENT_HERMES_TOKEN"
+
+# --- The agent ----------------------------------------------------------------------------------------------------
+# Whom the voice model hands the work it cannot do itself. Read and kept, not acted on yet: the agent is Hermes,
+# reached as bridge.env says (HERMES_URL, HERMES_API_KEY).
+[agent]
+kind = "hermes"
+
+# --- Music --------------------------------------------------------------------------------------------------------
+# Where the music comes from and what takes the orders to it, in the order they are asked. Read and kept, not
+# acted on yet: the bridge works Spotify's receiver on this machine and any MPRIS player, as bridge/README.md,
+# "Music", describes.
+[music]
+providers = ["spotify", "mpris"]

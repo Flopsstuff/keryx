@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+# and the settings file beside it in a development checkout: which servers and clients this machine has
+/keryx.toml
 
 # Python environments
 .venv/

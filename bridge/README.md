@@ -21,7 +21,7 @@ It runs anywhere on the board's network: next to Hermes (a Raspberry Pi, say) or
   fewer tools — give that profile an `API_SERVER_KEY` of its own in `~/.hermes/profiles/<profile>/.env` and point
   the bridge at its prefix on the same listener: `HERMES_URL=http://<host>:8642/p/<profile>/v1` with that key as
   `HERMES_API_KEY` (Hermes' `gateway.multiplex_profiles`; the default agent's key is refused there).
-- Python 3.10 or newer; systemd for running it as a service (Linux).
+- Python 3.11 or newer; systemd for running it as a service (Linux).
 
 ## Quick start
 
@@ -49,8 +49,9 @@ bridge/install.sh
 ```
 
 The script makes a venv in `bridge/.venv`, installs the `keryx-bridge` command there, creates
-`~/.config/keryx/bridge.env` (mode 600) with a fresh board token, and installs the systemd user service
-`keryx-bridge`. Fill in the keys:
+`~/.config/keryx/bridge.env` (mode 600) with a fresh board token and, beside it, [the settings
+file](#the-settings-file) `keryx.toml` from `keryx.toml.example`, and installs the systemd user service
+`keryx-bridge`. Neither file is touched once it is there. Fill in the keys:
 
 ```bash
 $EDITOR ~/.config/keryx/bridge.env     # XAI_API_KEY, HERMES_API_KEY, HERMES_URL if Hermes is elsewhere
@@ -106,7 +107,7 @@ or a firewall shows up right there.
 | Command | |
 |---|---|
 | `keryx-bridge run` | the bridge (what the service runs); `--help` lists the options. At boot it waits for Hermes to answer (the service starts before Wi-Fi and Hermes are up); a wrong key or URL still stops it |
-| `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech |
+| `keryx-bridge check` | settings, the prompts, voice ID, Hermes and xAI, without a board: it mints a real client secret for a conversation and says by which credential, and tries text-to-speech; then [the settings file](#the-settings-file): the MCP servers it names, each asked for its tools, and the clients of the bridge's own MCP server, by name |
 | `keryx-bridge xai login\|status\|logout\|secret` | the bridge's own sign-in to the xAI subscription (see [Signing in to xAI](#signing-in-to-xai)) |
 | `keryx-bridge phrases [--refresh]` | record and list what the speaker says when a conversation cannot start (see [When a conversation cannot start](#when-a-conversation-cannot-start)) |
 | `keryx-bridge services [--refresh]` | the services the voice model is told Hermes has, collected into a file once |
@@ -185,19 +186,17 @@ in [`voiceid/`](../voiceid/README.md) and are not in git.
 
 The voice model can use MCP servers itself, without Hermes: good for what is short and
 simple, such as the lights. The bridge is the client (`keryx_bridge/mcp.py`), over Streamable HTTP only; the model gets
-the tools as plain functions named `server__tool`. The servers are in `~/.config/keryx/mcp.json` (another place:
-`KERYX_MCP_CONFIG`), which is read again when it changes, without a restart:
+the tools as plain functions named `server__tool`. The servers are in [the settings file](#the-settings-file),
+`~/.config/keryx/keryx.toml`, one `[mcp.<name>]` table each; the file is read again when it changes, without a
+restart:
 
-```json
-{
-  "hue": {
-    "url": "http://127.0.0.1:4830/mcp",
-    "token_env": "HUEMCP_TOKEN",
-    "tools": ["get_home", "set_light", "activate_scene"],
-    "context": ["get_home"],
-    "hint": "The lights at home: on and off, brightness, colour, scenes"
-  }
-}
+```toml
+[mcp.hue]
+url = "http://127.0.0.1:4830/mcp"
+token_env = "HUEMCP_TOKEN"
+tools = ["get_home", "set_light", "activate_scene"]
+context = ["get_home"]
+hint = "The lights at home: on and off, brightness, colour, scenes"
 ```
 
 | Key | What |
@@ -215,6 +214,30 @@ the tools as plain functions named `server__tool`. The servers are in `~/.config
   is left out of it, and what it is for goes to Hermes.
 - `keryx-bridge check` tries every server and lists its tools; in the log, `MCP hue: …` tells when one comes or goes,
   and `xAI ← hue__set_light in 15 ms: …` what a call brought.
+- These servers used to be in `~/.config/keryx/mcp.json` (`KERYX_MCP_CONFIG`), which is no longer read. While one
+  is still there and the settings file names no server, the log says so when the bridge starts, and `keryx-bridge
+  check` fails with its servers written out as the tables to paste into `keryx.toml`; then delete the old file.
+
+## The settings file
+
+`~/.config/keryx/keryx.toml` says what is joined to the bridge. `bridge.env` keeps the bridge's own options and
+every secret; this file only names the settings that hold a token (`token_env`), so it can be shown and copied.
+`install.sh` creates it from [`keryx.toml.example`](keryx.toml.example), which explains every section; in a
+development checkout it is `keryx.toml` beside the repository's `.env` (ignored by git); `KERYX_SETTINGS` names
+another place.
+
+| Section | What |
+|---|---|
+| `[mcp.<name>]` | an MCP server whose tools the voice model calls itself: [MCP servers for the voice model](#mcp-servers-for-the-voice-model) |
+| `[clients.<name>]` | who may use the bridge's own MCP server, with `token_env`: [The speaker as an MCP server](#the-speaker-as-an-mcp-server) |
+| `[agent]` | `kind = "hermes"`: which agent the voice model hands its work to. Read and kept, not acted on yet |
+| `[music]` | `providers = ["spotify", "mpris"]`: where the music comes from. Read and kept, not acted on yet |
+
+The bridge reads the file again whenever it changes, without a restart: a new MCP server is there from the next
+conversation, a new client from its next request (its token, in `bridge.env`, needs the restart). A file that cannot
+be read stops nothing: the log says what is wrong with it (`settings: … cannot be read, what it said before it
+changed stays: …`), and the bridge goes on with what it had. One wrong table is left out and named in the log, the
+rest is used. `keryx-bridge check` reports the file, every MCP server and every client.
 
 ## The conversation
 
@@ -229,8 +252,8 @@ in its own voice, about half a second after the user stops. Hermes only does the
   event for it, so the log cannot show whether it searched. `KERYX_LIVE_LOCATION` tells it where the speaker is, for the
   weather and the like; without it such a question goes to Hermes unless the user names the place. It works on the
   subscription; xAI's API price is $5 per 1000 searches, and whether a subscription is charged is not documented.
-- Tools of [MCP servers](#mcp-servers-for-the-voice-model) you name in a config the model calls itself, through the
-  bridge: the lights, say, in a fraction of a second.
+- Tools of [MCP servers](#mcp-servers-for-the-voice-model) you name in the settings file the model calls itself,
+  through the bridge: the lights, say, in a fraction of a second.
 - Anything else that needs an action or the user's data the model hands to Hermes with three tools.
   `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, with the latest of the spoken
   conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
@@ -554,17 +577,18 @@ URI (the receiver, locally); pause, next and the rest never leave the machine.
    `ssh -L 8888:127.0.0.1:8888 <the bridge's machine>` running. Install
    [`spotify/keryx-spotify-mcp.service`](spotify/keryx-spotify-mcp.service).
 4. The bridge: the same `SPOTIFY_MCP_AUTH_TOKEN` into `bridge.env` (the bridge reads it when it starts), and the
-   server into `~/.config/keryx/mcp.json`, beside the others:
+   server into [the settings file](#the-settings-file), `~/.config/keryx/keryx.toml`, beside the others:
 
-```json
-{
-  "spotify": {
-    "url": "http://127.0.0.1:8767/mcp",
-    "token_env": "SPOTIFY_MCP_AUTH_TOKEN",
-    "tools": ["search", "get_my_playlists", "get_saved_tracks"],
-    "hint": "Spotify, the household's music: here you find it, and your own tools play it. search answers with IDs; a URI is spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or spotify:playlist:<ID>. To play what you found call your own play_music with the URI, in the same turn. Pause, resume, next, previous and shuffle are your own music_control, what plays is now_playing, how loud it is your volume tool."
-  }
-}
+```toml
+[mcp.spotify]
+url = "http://127.0.0.1:8767/mcp"
+token_env = "SPOTIFY_MCP_AUTH_TOKEN"
+tools = ["search", "get_my_playlists", "get_saved_tracks"]
+hint = """\
+    Spotify, the household's music: here you find it, and your own tools play it. search answers with IDs; a URI \
+    is spotify:track:<ID>, spotify:album:<ID>, spotify:artist:<ID> or spotify:playlist:<ID>. To play what you \
+    found call your own play_music with the URI, in the same turn. Pause, resume, next, previous and shuffle are \
+    your own music_control, what plays is now_playing, how loud it is your volume tool."""
 ```
 
    The server has some fifty tools; the model gets these three, because playing, pausing and skipping are its own

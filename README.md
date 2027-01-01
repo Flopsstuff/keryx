@@ -73,7 +73,7 @@ above still shows the first design, speech-to-text → Hermes → text-to-speech
 - [Hermes](https://github.com/NousResearch/hermes-agent) with its API server enabled.
 - An [xAI API key](https://console.x.ai): the conversations run on it unless the bridge is signed in to an xAI
   subscription, and what Keryx says on its own always does.
-- A Linux machine on the same network for the bridge — usually the one running Hermes. Python 3.10+, git-lfs.
+- A Linux machine on the same network for the bridge — usually the one running Hermes. Python 3.11+, git-lfs.
 
 ## Quick start
 

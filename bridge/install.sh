@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the Keryx voice bridge on this machine: run it from a checkout of the repository.
 #
-#   bridge/install.sh               venv + package, ~/.config/keryx/bridge.env, the systemd user service
+#   bridge/install.sh               venv + package, ~/.config/keryx/bridge.env and keryx.toml, the systemd user service
 #   bridge/install.sh --no-service  everything but the service (macOS, or to run it by hand)
 #   bridge/install.sh --uninstall   stop and remove the service (the config and the venv stay)
 #
@@ -12,6 +12,7 @@ BRIDGE=$(cd "$(dirname "$0")" && pwd)
 VENV=${KERYX_VENV:-$BRIDGE/.venv}
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/keryx
 CONFIG=$CONFIG_DIR/bridge.env
+SETTINGS=$CONFIG_DIR/keryx.toml
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 UNIT=$UNIT_DIR/keryx-bridge.service
 SERVICE=yes
@@ -21,7 +22,7 @@ case "${1:-}" in
         systemctl --user disable --now keryx-bridge.service 2>/dev/null || true
         rm -f "$UNIT"
         systemctl --user daemon-reload 2>/dev/null || true
-        echo "keryx-bridge service removed; $CONFIG and $VENV are left in place"
+        echo "keryx-bridge service removed; $CONFIG, $SETTINGS and $VENV are left in place"
         exit 0 ;;
     "") ;;
     *) sed -n '2,8p' "$0"; exit 2 ;;
@@ -30,10 +31,10 @@ esac
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 say "Python"
-python3 - <<'PY' || { echo "Python 3.10 or newer is needed"; exit 1; }
+python3 - <<'PY' || { echo "Python 3.11 or newer is needed"; exit 1; }
 import sys
 print(sys.version.split()[0])
-sys.exit(sys.version_info < (3, 10))
+sys.exit(sys.version_info < (3, 11))
 PY
 
 say "Package into $VENV"
@@ -51,6 +52,15 @@ else
     token=$("$VENV/bin/python" -c 'import secrets; print(secrets.token_urlsafe(24))')
     sed "s|^KERYX_BRIDGE_TOKEN=.*|KERYX_BRIDGE_TOKEN=$token|" "$BRIDGE/bridge.env.example" > "$CONFIG"
     echo "created from bridge.env.example, with a new board token"
+fi
+
+say "Settings $SETTINGS"
+if [ -f "$SETTINGS" ]; then
+    echo "kept as it is"
+else
+    mkdir -p "$CONFIG_DIR"
+    cp "$BRIDGE/keryx.toml.example" "$SETTINGS"
+    echo "created from keryx.toml.example: no MCP server and no client of the bridge's own is on in it yet"
 fi
 missing=$(grep -E '^(XAI_API_KEY|HERMES_API_KEY|KERYX_BRIDGE_TOKEN)=[[:space:]]*$' "$CONFIG" | cut -d= -f1 | tr '\n' ' ' || true)
 

@@ -9,7 +9,8 @@ How to put the Keryx firmware onto the hardware and check that it runs. Building
   antenna** attached (without it networks show at about −92 dBm).
 - A speaker or headphones on the Flex's 3.5 mm jack.
 - A computer with this repository, **Git LFS** (`git lfs install && git lfs pull`: the firmware images are LFS
-  files) and Python 3.10+. For the XVF3800 step also `dfu-util` (`brew install dfu-util`, `apt install dfu-util`).
+  files) and Python 3.11+ (what the bridge needs; for flashing alone 3.10 will do). For the XVF3800 step also
+  `dfu-util` (`brew install dfu-util`, `apt install dfu-util`).
 - Two USB-C ports on the board: the **Flex's** (next to its RST button) talks to the XVF3800, the **XIAO's** to the
   ESP32-S3. They are used in different steps.
 

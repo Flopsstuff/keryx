@@ -75,9 +75,11 @@ hold the port, so stop `usb_board.py` / `listen.py` / monitors before flashing.
 Bridge:
 
 ```bash
-bridge/install.sh                        # venv in bridge/.venv, ~/.config/keryx/bridge.env, systemd user service
+bridge/install.sh                        # venv in bridge/.venv, ~/.config/keryx/bridge.env and keryx.toml, systemd
+                                         # user service (Python 3.11 or newer)
 bridge/.venv/bin/keryx-bridge check      # settings, prompts, Hermes, and xAI: a real client secret for a conversation
-                                         # (says by which credential) and text-to-speech — the bridge's smoke test
+                                         # (says by which credential) and text-to-speech; the settings file, its MCP
+                                         # servers and the clients of the bridge's own — the bridge's smoke test
 bridge/.venv/bin/keryx-bridge xai login  # sign the bridge in to the xAI subscription; without it XAI_API_KEY pays
 bridge/.venv/bin/keryx-bridge phrases    # record and list what the speaker says when a conversation cannot start
 bridge/.venv/bin/keryx-bridge pair       # board on USB: writes Wi-Fi, this host's ws:// URL and the token into it
@@ -85,7 +87,8 @@ journalctl --user -u keryx-bridge -f     # logs: wall clock + ms since the wake 
 ```
 
 In a development checkout the bridge reads the repository's `.env` (keys `XAI_API_KEY`, `HERMES_API_KEY`,
-`HERMES_URL`, `KERYX_BRIDGE_TOKEN`, …; see `bridge/bridge.env.example`). To try a change without the speaker, run a
+`HERMES_URL`, `KERYX_BRIDGE_TOKEN`, …; see `bridge/bridge.env.example`) and the settings file `keryx.toml` beside it
+(untracked; `KERYX_SETTINGS` names another, see `bridge/keryx.toml.example`). To try a change without the speaker, run a
 second bridge on a spare port with a state folder of its own and give it `tools/fake_board.py`, a board and a
 scripted user (tools/README.md); `tools/usb_board.py` is the real board on USB as a board of such a bridge.
 
@@ -153,6 +156,15 @@ sleeps (DTIM 3), so the first message to an idle board can take up to ~300 ms.
 notes, voice ID, the request to Hermes), the settings and the log. A conversation works through three adapters — a
 microphone, a speaker and a board — which `server.py` supplies for the board on its WebSocket; the bridge knows one
 kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py` speak the same protocol to it).
+
+The settings file (`keryx_bridge/settings.py`: `keryx.toml` beside the config file, so
+`~/.config/keryx/keryx.toml`, or `KERYX_SETTINGS`) says what is joined to the bridge: `[mcp.<name>]`, the MCP
+servers for the voice model (what `mcp.json` held, which is no longer read); `[clients.<name>]` with `token_env`,
+the clients of the bridge's own MCP server; `[agent]` and `[music]`, parsed and kept for the steps to come. It
+holds no secrets, only the names of the settings in `bridge.env` that do. It is read again whenever it changes; a
+file that cannot be read leaves what was read before in place and is reported in the log and by `keryx-bridge
+check`.
+
 Behaviours that span several functions and are easy to break:
 - the conversation is held by xAI's realtime voice model (`wss://api.x.ai/v1/realtime`) over one WebSocket, full
   duplex, open from the wake word until `--follow-up` seconds of silence (`KERYX_FOLLOW_UP`, 7), so follow-ups need
@@ -186,7 +198,7 @@ Behaviours that span several functions and are easy to break:
   request (`Assistant.notes`), since Hermes stores whole answers;
 - the model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` / `cancel_hermes` (Hermes
   gets `prompts/live-agent.md` as its system prompt), looks up simple current facts with xAI's own `web_search` (run
-  by xAI, no event tells of it), calls the tools of the MCP servers in `~/.config/keryx/mcp.json` itself
+  by xAI, no event tells of it), calls the tools of the MCP servers of the settings file itself
   (`keryx_bridge/mcp.py`: the bridge is the client and knows nothing about any one server), and works the speaker
   itself, at once: volume, mute, a false wake, the end of the
   conversation, and the music: what is playing and what comes next (`now_playing`), the whole queue (`get_queue`),
@@ -245,7 +257,7 @@ Behaviours that span several functions and are easy to break:
   itself is not part of the bridge: its receiver (Soloist, a closed binary, playing into the sink) and a
   third-party MCP server for search are set up by hand as confined systemd user units (`bridge/spotify/`,
   bridge/README.md "Spotify"); their keys, tokens and device ids live only in untracked files
-  (`~/.config/keryx/spotify.env`, `mcp.json`). Hermes has that MCP server in its profile with the tools that find
+  (`~/.config/keryx/spotify.env`, `keryx.toml`). Hermes has that MCP server in its profile with the tools that find
   and play, so that it can play in a chat too, where no bridge is in between: there the steps (search, then play on
   the Connect device named Keryx) are a short section of the profile's `SOUL.md`, Hermes' bundled `spotify` skill
   is disabled and its tool search is off, without which the agent often declined to play (bridge/README.md
