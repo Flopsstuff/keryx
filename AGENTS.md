@@ -191,7 +191,7 @@ every call is logged with the client's name. Offered outside are `set_volume`, `
 `unmute_microphone`, `say`, `end_conversation`, `speaker_status`, `console`, `list_wakes` / `label_wake` and the
 music's, the same as the voice model's (`search_music`, `music_library`, `play_music`, `music_control`,
 `now_playing`, `get_queue`, `mute_music`, and `music_settings`); not the agent's
-own tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) nor `new_session`, which only the voice model has. This is
+own tools (`ask_agent`, `steer_agent`, `cancel_agent`) nor `new_session`, which only the voice model has. This is
 how Hermes works the speaker, so the two may run on different machines: the bridge calls Hermes' API, Hermes calls
 this server, and neither uses the other's files, commands or Python.
 
@@ -236,7 +236,7 @@ Behaviours that span several functions and are easy to break:
   wake word alone does not count — and survives restarts
   (`~/.local/state/keryx/session.json`). Interruptions and `say.sh` reach Hermes as bracketed notes before the next
   request (`Assistant.notes`), since Hermes stores whole answers;
-- the model talks by itself and hands work to Hermes with `ask_hermes` / `steer_hermes` / `cancel_hermes` (Hermes
+- the model talks by itself and hands work to Hermes with `ask_agent` / `steer_agent` / `cancel_agent` (Hermes
   gets `prompts/live-agent.md` as its system prompt), looks up simple current facts with xAI's own `web_search` (run
   by xAI, no event tells of it), calls the tools of the MCP servers of the settings file itself
   (`keryx_bridge/mcp.py`: the bridge is the client and knows nothing about any one server), and works the speaker

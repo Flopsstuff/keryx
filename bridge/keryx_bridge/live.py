@@ -4,9 +4,9 @@ One WebSocket to xAI's Voice Agent API (wss://api.x.ai/v1/realtime) carries the 
 model's speech down for the whole conversation: the model hears the room while it talks, decides itself when the
 user has finished or interrupts, and answers small talk and general questions in its own voice. Work it cannot do it
 hands to Hermes with three tools:
-`ask_hermes` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, voice.py's
-`hermes_stream`), `steer_hermes` changes the task under way (that request is dropped and a new one carries the
-change) and `cancel_hermes` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
+`ask_agent` starts a task (one request to Hermes' /chat/completions in the bridge's Hermes session, voice.py's
+`hermes_stream`), `steer_agent` changes the task under way (that request is dropped and a new one carries the
+change) and `cancel_agent` stops it. Hermes' answer is spoken sentence by sentence as it streams, each as a
 `force_message`: the exact text in the model's voice, with no second pass through the model. The speaker's own
 controls the model works itself, at once, without Hermes: the volume, muting the microphone, marking a false wake,
 ending the conversation; and the music the speaker plays (music.py): what it is (now_playing; the prompt says what

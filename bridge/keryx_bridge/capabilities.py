@@ -201,19 +201,19 @@ def asked(arguments):
     return str(arguments.get("request") or arguments.get("message") or "").strip()
 
 
-def ask_hermes(bridge, caller, arguments):
+def ask_agent(bridge, caller, arguments):
     conversation, text = caller.conversation, asked(arguments)
     if not text:
         return {"error": "No request given."}
     if conversation.working:
         return {"status": "busy", "note": "The task already running was not replaced and this request was not "
-                                          "started. If it changes that task call steer_hermes; otherwise wait "
+                                          "started. If it changes that task call steer_agent; otherwise wait "
                                           "for its result."}
     conversation.delegate(text)
     return {"status": "working"}
 
 
-def steer_hermes(bridge, caller, arguments):
+def steer_agent(bridge, caller, arguments):
     conversation, text = caller.conversation, asked(arguments)
     if not text:
         return {"error": "No change given."}
@@ -229,7 +229,7 @@ def steer_hermes(bridge, caller, arguments):
     return {"status": "steered"}
 
 
-def cancel_hermes(bridge, caller, arguments):
+def cancel_agent(bridge, caller, arguments):
     conversation = caller.conversation
     if conversation.working:
         conversation.note("[The user cancelled the previous request while you were working on it]")
@@ -431,20 +431,20 @@ async def music_settings(bridge, caller, arguments):
 
 CAPABILITIES = [
     # the agent's, and the conversation's own: the voice model only
-    Capability("ask_hermes",
+    Capability("ask_agent",
                "Hand the user's request to the agent, which can act, look things up and use the user's data and "
                "memory. Returns at once; the agent works in the background and its answer is spoken to the user "
                "automatically.",
-               ask_hermes, voice=True,
+               ask_agent, voice=True,
                arguments={"request": "The user's whole request restated completely: every name, number, constraint "
                                      "and correction they gave."}),
-    Capability("steer_hermes",
+    Capability("steer_agent",
                "Change, extend or redirect the task the agent is already working on (\"actually make it Thursday\", "
                "\"also check the logs\") instead of starting a new one.",
-               steer_hermes, voice=True, arguments={"message": "The user's change, restated completely."}),
-    Capability("cancel_hermes",
+               steer_agent, voice=True, arguments={"message": "The user's change, restated completely."}),
+    Capability("cancel_agent",
                "Stop the task the agent is working on, only when the user wants it stopped with nothing in its place.",
-               cancel_hermes, voice=True),
+               cancel_agent, voice=True),
     Capability("new_session",
                "Start over with a clean slate, only when the user asks for it: everything said so far, in this "
                "conversation and the earlier ones, is forgotten by you and by the agent, and a task under way is "

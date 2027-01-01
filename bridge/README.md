@@ -250,7 +250,7 @@ Streamable HTTP, answered with plain JSON (`keryx_bridge/mcpserver.py`; no event
 
 They are the same capabilities the voice model has as its functions, each described once
 (`keryx_bridge/capabilities.py`) and carried out by the same code as the `keryx-bridge` commands. A tool acts at
-once, and nobody is asked first. The agent's own tools of the voice model (`ask_hermes` and the rest) are not
+once, and nobody is asked first. The agent's own tools of the voice model (`ask_agent` and the rest) are not
 offered here.
 
 **Who may call.** Not whoever has the board's token: that one (`KERYX_BRIDGE_TOKEN`) opens the board's endpoints and
@@ -337,10 +337,10 @@ in its own voice, about half a second after the user stops. Hermes only does the
 - Tools of [MCP servers](#mcp-servers-for-the-voice-model) you name in the settings file the model calls itself,
   through the bridge: the lights, say, in a fraction of a second.
 - Anything else that needs an action or the user's data the model hands to Hermes with three tools.
-  `ask_hermes` starts a task: a request to Hermes in the bridge's Hermes session, with the latest of the spoken
-  conversation and the voice ID tag in front of it. `steer_hermes` changes the task under
+  `ask_agent` starts a task: a request to Hermes in the bridge's Hermes session, with the latest of the spoken
+  conversation and the voice ID tag in front of it. `steer_agent` changes the task under
   way (that request is dropped and a new one carries the change; with none under way the change starts a task of
-  its own), `cancel_hermes` stops it. After a call the bridge did not carry out the model gets a turn to put it
+  its own), `cancel_agent` stops it. After a call the bridge did not carry out the model gets a turn to put it
   right, since it has just told the user that it is being done.
 - With [voice ID](#voice-id) the model knows who is speaking too: the same tag goes into its conversation as a line
   that is nobody's turn, when the speaker changes or the recognition becomes much more or less sure. The first one
