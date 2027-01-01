@@ -55,7 +55,9 @@ card and serial console stand in for its Wi-Fi link, and the tool speaks
 conversation and cannot tell the two boards apart.
 
 ```bash
-cd bridge && .venv/bin/python -m keryx_bridge.cli run --port 8799    # a bridge for the stand, here or anywhere
+# in one terminal, from bridge/: a bridge for the stand, here or on any machine
+.venv/bin/python -m keryx_bridge.cli run --port 8799
+# in another, from tools/
 .venv/bin/python usb_board.py ws://127.0.0.1:8799/keryx              # answers through the board
 .venv/bin/python usb_board.py ws://127.0.0.1:8799/keryx --speaker mac --enter --console
 ```
