@@ -173,10 +173,11 @@ class Spotify(Provider):
             was = before.get("uri"), before.get("context_uri")
 
             def started(s):
-                # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was
+                # an artist plays as a list of its own, with the artist's ID in its name; or just: not what it was,
+                # on this speaker (the account's playback changing on another device is not this order's doing)
                 return s.get("status") in GOING and (
                     uri in (s.get("uri"), s.get("context_uri")) or uri.split(":")[2] in str(s.get("context_uri"))
-                    or (s.get("uri"), s.get("context_uri")) != was)
+                    or (s.get("active") and (s.get("uri"), s.get("context_uri")) != was))
             now = await settled(self.now, started)
             if not now or not started(now):  # settled() gives its last answer also when the time is up
                 return {"error": "Spotify did not start it: the receiver may be offline, or the URI is not playable"}
