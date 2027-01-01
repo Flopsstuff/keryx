@@ -504,7 +504,7 @@ class Board:
                 log(f"bridge ← wake clip, {len(pcm) / 2 / UP_RATE:.1f} s: HTTP {resp.status}"
                     + ("" if resp.status == 200 else f" {(await resp.text())[:100]}"))
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            log(f"wake clip not sent: {e!r}")
+            log(f"wake clip not sent: {type(e).__name__}: {e}")
         finally:
             self.clip_busy = False
 

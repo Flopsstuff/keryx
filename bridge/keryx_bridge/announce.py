@@ -120,7 +120,7 @@ class Announcer:
             try:
                 await self.announce(message)
             except Exception as e:  # noqa: BLE001 - one bad message must not silence the ones after it
-                log(f"ntfy: {message['id']} failed: {e!r}")
+                log(f"ntfy: {message['id']} failed: {type(e).__name__}: {e}")
 
     async def announce(self, message):
         priority = message.get("priority", 3)

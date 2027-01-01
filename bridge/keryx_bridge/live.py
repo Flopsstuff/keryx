@@ -332,6 +332,11 @@ class LiveConversation:
                 if ws is not None:
                     await ws.close()
                 raise
+            except Exception as e:  # noqa: BLE001 - a fault of ours: said as a failed start, not as silence
+                traceback.print_exc()
+                if ws is not None:
+                    self.spawn(ws.close())
+                return await self.cannot_start(e)
             async with ws:
                 self.ws = ws
                 self.tell_voice()  # who called, if the wake clip has already said
@@ -354,7 +359,7 @@ class LiveConversation:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - one broken conversation should not stop the loop
-            log(f"ERROR: {e!r}", self)
+            log(f"ERROR: {type(e).__name__}: {e}", self)
             traceback.print_exc()
         finally:
             self.state = "over"
@@ -684,7 +689,12 @@ class LiveConversation:
         capability = registry.offered(VOICE).get(name)
         spoke = len(words(self.said_now)) >= 2  # the model has said what it is doing, in the turn it called in
         if capability is not None:
-            answer = registry.start(capability, Caller(conversation=self), arguments)
+            try:
+                answer = registry.start(capability, Caller(conversation=self), arguments)
+            except Exception as e:  # noqa: BLE001 - the model waits for an answer to every call it makes
+                log(f"ERROR in {name}: {type(e).__name__}: {e}", self)
+                traceback.print_exc()
+                answer = {"error": str(e)[:200] or type(e).__name__}
             if capability.pattern == BOARD:
                 self.spawn(self.device(name, call_id, answer, spoke))
                 return  # answered when the board has
@@ -715,7 +725,7 @@ class LiveConversation:
         try:
             output = await work if inspect.isawaitable(work) else work
         except Exception as e:  # noqa: BLE001 - the model hears that it did not work
-            log(f"ERROR in {name}: {e!r}", self)
+            log(f"ERROR in {name}: {type(e).__name__}: {e}", self)
             output = {"error": str(e)[:200]}
         log(f"xAI ← tool result {json.dumps(output)[:120]}", self)
         await self.send({"type": "conversation.item.create",
@@ -730,7 +740,7 @@ class LiveConversation:
             try:
                 output = await work
             except Exception as e:  # noqa: BLE001 - the model hears that it did not work
-                log(f"ERROR in {name}: {e!r}", self)
+                log(f"ERROR in {name}: {type(e).__name__}: {e}", self)
                 output = {"error": str(e)[:200]}
             log(f"xAI ← tool result {json.dumps(output, ensure_ascii=False)[:200]}", self)
             await self.send({"type": "conversation.item.create",
@@ -836,7 +846,7 @@ class LiveConversation:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - the conversation goes on
-            log(f"ERROR from the agent: {e!r}", self)
+            log(f"ERROR from the agent: {type(e).__name__}: {e}", self)
             traceback.print_exc()
             self.say("Не получилось: агент не ответил.")
         finally:

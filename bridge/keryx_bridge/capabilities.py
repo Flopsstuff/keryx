@@ -39,6 +39,7 @@ The tools of the MCP servers the bridge is a client of (mcp.py) are not here: th
 """
 
 import inspect
+import math
 import re
 
 from .providers import KINDS, LIBRARY, NEEDS, ORDERS, PLAY, QUEUE, SEARCH
@@ -46,6 +47,7 @@ from .voice import log
 
 VOICE, OUTSIDE = "voice", "outside"  # the two faces
 AT_ONCE, BOARD, SLOW = "at once", "board", "slow"  # how a conversation goes on around a call: see above
+MUTE_MAX_MIN = 7 * 24 * 60  # the longest timed mute of the microphone, in minutes
 
 
 class Caller:
@@ -146,7 +148,7 @@ class Registry:
             if inspect.isawaitable(answer):
                 answer = await answer
         except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
-            log(f"ERROR in {name}: {e!r}", caller.conversation)
+            log(f"ERROR in {name}: {type(e).__name__}: {e}", caller.conversation)
             return {"error": str(e)[:200] or type(e).__name__}
         return answer
 
@@ -160,7 +162,7 @@ def said(arguments, key):
 def level(text):
     """A volume message for the board from "60", "+10" or "-10": {"value": 60} or {"delta": ±10}; None for anything
     else."""
-    match = re.fullmatch(r"([+\-−]?)(\d{1,3})", str(text or "").replace(" ", ""))
+    match = re.fullmatch(r"([+\-−]?)(\d{1,3})", str("" if text is None else text).replace(" ", ""))
     if not match:
         return None
     number = min(100, int(match[2]))
@@ -168,10 +170,13 @@ def level(text):
 
 
 def minutes(arguments):
+    """For how many minutes, from what was given; 0 (until unmuted) for what is not a time, "inf" too: the
+    timer and the clock the log shows cannot take it. A week at most."""
     try:
-        return max(0.0, float(str(arguments.get("minutes") or 0).replace(",", ".")))
+        value = float(str(arguments.get("minutes") or 0).replace(",", "."))
     except ValueError:
         return 0.0
+    return min(max(0.0, value), MUTE_MAX_MIN) if math.isfinite(value) else 0.0
 
 
 def has_music(bridge):

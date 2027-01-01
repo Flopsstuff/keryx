@@ -134,7 +134,7 @@ class McpServer:
         elif method == "tools/call":
             name, arguments = params.get("name"), params.get("arguments")
             arguments = arguments if isinstance(arguments, dict) else {}
-            if name not in self.registry.offered(OUTSIDE):
+            if not isinstance(name, str) or name not in self.registry.offered(OUTSIDE):
                 log(f"MCP server: {client} → {name}: no such tool")
                 return error(number, INVALID_PARAMS, f"Unknown tool: {name}")
             t0 = time.monotonic()

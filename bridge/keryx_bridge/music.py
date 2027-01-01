@@ -544,7 +544,7 @@ class Music:
             return answer | ({"muted": True, "note": "The music is muted on the speaker: nothing of it is heard "
                               "until it is unmuted."} if self.muted else {})
         except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
-            log(f"music: {action} failed ({e!r})")
+            log(f"music: {action} failed ({type(e).__name__}: {e})")
             return {"error": str(e)[:200] or e.__class__.__name__}
 
     def actions(self):
@@ -584,7 +584,7 @@ class Music:
         try:
             other, whose = await self.source()
         except Exception as e:  # noqa: BLE001 - not knowing who plays is no reason not to play
-            log(f"music: who plays now could not be told ({e!r})")
+            log(f"music: who plays now could not be told ({type(e).__name__}: {e})")
             return None, None
         return (other, whose) if other is not None and other is not provider else (None, None)
 
@@ -674,7 +674,7 @@ class Music:
             return answer | ({"more": f"There are more than {QUEUE_MAX} tracks; these are the first."}
                              if len(tracks) > QUEUE_MAX else {})
         except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
-            log(f"music: the queue could not be told ({e!r})")
+            log(f"music: the queue could not be told ({type(e).__name__}: {e})")
             return {"error": str(e)[:200] or e.__class__.__name__}
 
     # ------------------------------------------------------------ what there is to play
@@ -755,7 +755,7 @@ class Music:
                                             for name, wrong in failed.items())
             return answer
         except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
-            log(f"music: {what} failed ({e!r})")
+            log(f"music: {what} failed ({type(e).__name__}: {e})")
             return {"error": str(e)[:200] or e.__class__.__name__}
 
     async def http_queue(self, request):
@@ -770,7 +770,7 @@ class Music:
         try:
             info = await (self.of_stream() if heard else self.of_pause())
         except Exception as e:  # noqa: BLE001 - whatever PipeWire or a player says, the music itself goes on
-            log(f"music: what plays could not be told ({e!r})")
+            log(f"music: what plays could not be told ({type(e).__name__}: {e})")
             info = {"playing": heard}
         if info is not None and self.audible() == heard:
             if (info.get("playing") or info.get("paused") or self.info.get("paused")) and \

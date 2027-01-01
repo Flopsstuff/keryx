@@ -149,7 +149,7 @@ class Phrases:
         try:
             report = await self.record(session, headers)
         except Exception as e:  # noqa: BLE001 - the bridge runs without them: the board's end sound instead
-            log(f"phrases: ERROR {e!r}")
+            log(f"phrases: ERROR {type(e).__name__}: {e}")
             return
         new = [kind for kind, *_, what in report if what == "recorded"]
         missing = [(kind, what) for kind, *_, what in report if what not in ("kept", "recorded")]

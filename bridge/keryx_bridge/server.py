@@ -91,6 +91,7 @@ import asyncio
 import contextlib
 import io
 import json
+import math
 import os
 import pathlib
 import secrets
@@ -436,7 +437,7 @@ class Bridge:
 
     def authorized(self, request):
         given = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-        return secrets.compare_digest(given, self.token)
+        return secrets.compare_digest(given.encode(), self.token.encode())  # bytes: str takes only ASCII
 
     def talking(self):
         """The conversation under way, or None."""
@@ -508,7 +509,8 @@ class Bridge:
             self.unmute_task.cancel()
             self.unmute_task, self.link.muted_until = None, None
         muted = await self.link.set_mute(value)
-        if muted and isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+        timed = isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds)
+        if muted and timed and seconds > 0:
             self.link.muted_until = time.time() + seconds
             self.unmute_task = asyncio.create_task(self.unmute_after(seconds))
             log(f"microphone muted for {seconds:.0f} s, until "
@@ -665,7 +667,7 @@ class Bridge:
             return await transcribe(self.assistant.session, self.assistant.xai, buf.getvalue(), self.keyterms,
                                     self.args.wake_check_timeout)
         except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as e:
-            log(f"wake check: no transcript ({e!r}), the wake stands")
+            log(f"wake check: no transcript ({type(e).__name__}: {e}), the wake stands")
             return None
 
     async def wake_tail(self, received):

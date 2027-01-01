@@ -170,7 +170,7 @@ async def check_services():
                                        timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     report(resp.status == 200, "ntfy announcements", f"{url}, HTTP {resp.status}")
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                report(False, "ntfy announcements", f"{url}: {e!r}")
+                report(False, "ntfy announcements", f"{url}: {type(e).__name__}: {e}")
     return ok
 
 
@@ -270,7 +270,12 @@ async def check_music(report, session):
             await spotify_web.app_token(session)
             report(True, "Spotify's Web API", "it takes the app's keys: search works")
         except spotify_web.SpotifyError as e:
-            report(False, "Spotify's Web API", f"search does not work: {e}")
+            if known["keys"] and (e.status is None or e.status == 429 or e.status >= 500):
+                # Spotify away for a moment is not a fault of the settings: it must not fail the check, which
+                # install.sh runs before it restarts the service
+                print(f"  --   Spotify's Web API: no answer to tell whether search works: {e}")
+            else:
+                report(False, "Spotify's Web API", f"search does not work: {e}")
         print("  --   Spotify sign-in, for the user's playlists and saved tracks: " + (
             f"kept in {known['store']}" if known["signed_in"] else
             f"{'has ended' if known['lapsed'] else 'none'}: run `{spotify_web.LOGIN_COMMAND}`"))
@@ -286,7 +291,7 @@ async def control(method, path, body=None, timeout=10):
                                        timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
                 return resp.status, await resp.json()
         except aiohttp.ClientError as e:
-            raise SystemExit(f"no bridge at {url}: {e!r}")
+            raise SystemExit(f"no bridge at {url}: {type(e).__name__}: {e}")
 
 
 BOARD_USB = (0x303A, 0x8000)  # the Keryx firmware's USB VID:PID
