@@ -118,6 +118,7 @@ class Settings:
     def __init__(self):
         self.path = None
         self.stamp = None  # (path, time of change) of what load() last saw; the time is None without a file
+        self.seen = False  # load() has looked at least once
         self.error = None  # why the file as it is now is not used
         self.problems = []  # tables of it that are left out, and why
         self.mcp = {}  # name -> the table of an MCP server for the voice model, as mcp.py's Server takes it
@@ -132,11 +133,15 @@ class Settings:
         path = settings_path()
         try:
             stamp = (str(path), path.stat().st_mtime_ns)
-        except OSError:
+        except FileNotFoundError:
             stamp = (str(path), None)
+        except OSError as e:  # there, and not to be looked at: not the same as no file
+            self.unread(path, e, not self.seen)
+            return
         if stamp == self.stamp:
             return
-        first, self.stamp, self.path = self.stamp is None, stamp, path
+        first, self.stamp, self.path = not self.seen, stamp, path
+        self.seen = True
         if stamp[1] is None:
             self.error, self.problems = None, []
             self.mcp, self.clients, self.agent, self.music = {}, {}, {}, {}
@@ -146,7 +151,9 @@ class Settings:
             try:
                 with path.open("rb") as file:
                     self.take(tomllib.load(file))
-            except (OSError, tomllib.TOMLDecodeError) as e:
+            except OSError as e:
+                self.unread(path, e, first)
+            except ValueError as e:  # not TOML, or not UTF-8: it stays so until the file changes
                 self.error = str(e)
                 log(f"settings: {path} cannot be read, " + ("nothing of it is used" if first else
                                                              "what it said before it changed stays") + f": {e}")
@@ -159,6 +166,13 @@ class Settings:
             self.advised = True
             log(f"settings: {old} is no longer read. The MCP servers for the voice model are now [mcp.<name>] "
                 f"tables of {path}: `keryx-bridge check` prints them ready to paste; then delete {old}")
+
+    def unread(self, path, e, first):
+        """The file is there and cannot be opened (its permissions, the disk): what was read before stays, the
+        log says so once, and the next load() tries again, as nothing about the file need change for it to work."""
+        if str(e) != self.error:
+            log(f"settings: {path} cannot be read, " + ("nothing of it is used" if first else "what it said before stays") + f": {e}")
+        self.error, self.stamp, self.path, self.seen = str(e), None, path, True
 
     def take(self, data):
         """What a file says, table by table; a wrong one is left out and named in `problems`."""
