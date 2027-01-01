@@ -28,6 +28,8 @@
                                  providers that are on find, each result with its id (tracks without --kinds)
   keryx-bridge music library playlists|saved|items ID [--limit N] [--offset N] [--json]   the user's own music:
                                  their playlists, their saved tracks, the tracks of one playlist
+  keryx-bridge music library recent|top_tracks|top_artists [--period month|half_year|year] [--limit N] [--json]
+                                 what they played last, and what they play most (over half a year without --period)
   keryx-bridge music play|queue ID   play what an id names on the speaker (any provider's, as search or the
                                  library gave it), or add a track to the queue
   keryx-bridge music now         what plays, as far as it is known: the track, the position, paused, muted
@@ -279,6 +281,9 @@ async def check_music(report, session):
         print("  --   Spotify sign-in, for the user's playlists and saved tracks: " + (
             f"kept in {known['store']}" if known["signed_in"] else
             f"{'has ended' if known['lapsed'] else 'none'}: run `{spotify_web.LOGIN_COMMAND}`"))
+        if known["signed_in"] and known["missing"]:
+            print("  --   Spotify sign-in: made before the speaker could read what was played last and what is played "
+                  f"most: run `{spotify_web.LOGIN_COMMAND}` again for those")
 
 
 async def control(method, path, body=None, timeout=10):
@@ -408,14 +413,18 @@ def music(rest):
             parser.add_argument("--kinds", default="track", help="track,album,artist,playlist (%(default)s)")
             parser.add_argument("--limit", type=int, default=3, help="of each kind (%(default)s)")
         else:
-            parser.add_argument("what", choices=["playlists", "saved", "items"])
+            parser.add_argument("what",
+                                choices=["playlists", "saved", "items", "recent", "top_tracks", "top_artists"])
             parser.add_argument("id", nargs="?", help="with items: the playlist's id")
+            parser.add_argument("--period", choices=["month", "half_year", "year"],
+                                help="with top_tracks and top_artists: over how long (half_year)")
             parser.add_argument("--limit", type=int, help="how many (as many as the provider gives by itself)")
             parser.add_argument("--offset", type=int, default=0, help="how many to skip (%(default)s)")
         parser.add_argument("--json", action="store_true", help="the answer as the bridge gives it")
         args = parser.parse_args(rest[1:])
         asked = {"q": " ".join(args.words), "kinds": args.kinds, "limit": args.limit} if rest[0] == "search" else \
-            {key: value for key in ("what", "id", "limit", "offset") if (value := getattr(args, key)) is not None}
+            {key: value for key in ("what", "id", "limit", "offset", "period")
+             if (value := getattr(args, key)) is not None}
         status, answer = asyncio.run(control("GET", f"music-{rest[0]}?{urlencode(asked)}", timeout=30))
         if args.json or "results" not in answer:
             return answered(status, answer)

@@ -335,7 +335,9 @@ Behaviours that span several functions and are easy to break:
   sink, for everything that plays, over its local control `soloist ctl now|queue|play [uri]|pause|next|prev|seek|
   shuffle|repeat|add-to-queue`, which says nothing, so the bridge asks it before and after; and the bridge's own
   read-only client of Spotify's Web API, `keryx_bridge/spotify_web.py`, for search, the user's playlists, a
-  playlist's items and the saved tracks: nothing is ever ordered through the Web API) and `mpris` (any MPRIS player
+  playlist's items, the saved tracks, and what the user played last and plays most (`recent`, `top_tracks` and
+  `top_artists` of `music_library`; a provider's `recent()` and `top()`, which one that keeps no such list leaves
+  out): nothing is ever ordered through the Web API) and `mpris` (any MPRIS player
   through `busctl`: what it plays, pause, resume, next, previous). Which are on is `[music] providers` of the
   settings file, in order of preference, followed without a restart (`Music.follow`); without the key, every one
   that can work on the machine. What plays the bridge tells (`Music.now_playing`: the stream linked to the sink from

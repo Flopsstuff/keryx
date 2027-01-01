@@ -123,7 +123,7 @@ or a firewall shows up right there.
 | `keryx-bridge mute [30m]`, `./mute.sh [30m]` / `./unmute.sh` | stop the board listening, optionally for a while (`90s`, `30m`, `2h`); only the microphone, it still speaks. The board keeps the state across restarts |
 | `keryx-bridge end [--now]`, `./end.sh [--now]` | end the conversation without waiting for silence: once the answer in progress has been played, or at once with `--now` (as the stop button) |
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
-| `keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N]`, `music library playlists\|saved\|items ID`, `./music.sh [...]` | what there is to play (see Music): what the music providers that are on find, a line a result with its id first, and the user's own playlists, saved tracks and the tracks of one playlist; `--json` prints the answer as the bridge gives it |
+| `keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N]`, `music library playlists\|saved\|items ID\|recent\|top_tracks\|top_artists`, `./music.sh [...]` | what there is to play (see Music): what the music providers that are on find, a line a result with its id first, and the user's own playlists, saved tracks and the tracks of one playlist, what they played last and what they play most; `--json` prints the answer as the bridge gives it |
 | `keryx-bridge music play\|queue ID`, `./music.sh [...]` | play what an id names on the speaker, whichever provider's it is, or add a track after what plays |
 | `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|repeat_off\|repeat_all\|repeat_one\|mute\|unmute`, `music seek SECONDS`, `./music.sh [...]` | work what plays (the provider whose music it is), or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
@@ -248,7 +248,7 @@ Streamable HTTP, answered with plain JSON (`keryx_bridge/mcpserver.py`; no event
 | `speaker_status` | the board connected or not, its firmware, the volume, the microphone, whether a conversation is on, what music plays |
 | `console` | a line of the board's console and what it printed; the board allows only its safe set |
 | `list_wakes`, `label_wake` | the wake log: the latest wakes, and labelling one `false`, `true` or `none` (only while a [wake log](#wake-log) is kept) |
-| `search_music`, `music_library`, `play_music` | the [music](#music), as the voice model has it: what every provider that is on finds (`query`, `kinds`, `limit`), the user's own playlists and saved tracks (`what`), and playing what was found by its `id`, now or queued (`when`). Each only where a provider that is on can do it |
+| `search_music`, `music_library`, `play_music` | the [music](#music), as the voice model has it: what every provider that is on finds (`query`, `kinds`, `limit`), the user's own playlists and saved tracks, what they played last and what they play most (`what`), and playing what was found by its `id`, now or queued (`when`). Each only where a provider that is on can do it |
 | `music_control`, `now_playing`, `get_queue`, `mute_music`, `music_settings` | working what plays (pause, resume, next, previous, shuffle, repeat, seek), what plays now and what comes next, the music's mute, and the five settings of its mix (on a bridge that plays music) |
 
 They are the same capabilities the voice model has as its functions, each described once
@@ -669,7 +669,7 @@ questions and orders:
 
 | Provider | What it is | What it can do |
 |---|---|---|
-| `spotify` | [Spotify](#spotify): its Connect receiver on this machine plays, the bridge's own read-only client of Spotify's Web API finds | search, the user's playlists and saved tracks, play and queue by id, what plays and what is paused, the queue, pause, resume, next, previous, shuffle, repeat, seek. Without a receiver on the machine it only finds |
+| `spotify` | [Spotify](#spotify): its Connect receiver on this machine plays, the bridge's own read-only client of Spotify's Web API finds | search, the user's playlists and saved tracks, what they played last and play most, play and queue by id, what plays and what is paused, the queue, pause, resume, next, previous, shuffle, repeat, seek. Without a receiver on the machine it only finds |
 | `mpris` | any MPRIS player on the machine's session bus (`busctl`) | what it plays, pause, resume, next, previous |
 
 Which are on is `providers` in the `[music]` table of [the settings file](#the-settings-file), in order of
@@ -688,7 +688,7 @@ what it has to answer.
 | Tool | What it does | Offered when |
 |---|---|---|
 | `search_music` | `query`, `kinds` (track, album, artist, playlist) and `limit` of each kind: what every provider that can search found, each result with its provider and its id | a provider that is on can search |
-| `music_library` | `what`: the user's `playlists`, their `saved` tracks, or the `items` of one playlist by its `id` | a provider that is on has a library |
+| `music_library` | `what`: the user's `playlists`, their `saved` tracks, the `items` of one playlist by its `id`, what they played last (`recent`), or what they play most (`top_tracks`, `top_artists`, over a `period` of `month`, `half_year` or `year`) | a provider that is on has a library |
 | `play_music` | plays what an `id` names, `when`: `now`, or `queue` after what plays | a provider that is on can play, or find: where nothing can play what was found (no receiver), the answer says so |
 | `music_control` | `action`: `pause`, `resume`, `next`, `previous`, `shuffle_on`, `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, or `seek` with a `position` in seconds | music plays from this machine, and a provider is on |
 | `now_playing` | what plays now, as far as it is known | music plays from this machine |
@@ -738,6 +738,13 @@ timeout (6 s), so a slow or failing one costs only its own results and is named 
 "album": …}, …]}`, grouped in the providers' order. `music_library` reads the user's own music the same way. People
 have both as `./music.sh search get lucky daft punk`, `./music.sh library playlists` (or `saved`, or `items <ID>`),
 and as `GET /keryx/music-search` and `GET /keryx/music-library`. What is found is played by its id.
+
+The library also tells what the user listens to, so that "включи что-нибудь из того, что я слушаю" has something to
+go by: `recent`, the tracks played last, the latest first and each once; `top_tracks` and `top_artists`, the most
+played first, over about four weeks (`month`), six months (`half_year`, when no `period` is given) or a year
+(`./music.sh library recent`, `./music.sh library top_artists --period year`). A provider that has a library and
+keeps no such list is named in `"failed"`, and the others answer. With Spotify it is the account's listening, on
+every device and not on this speaker alone, and at most the last 50 plays. Ten come without a `limit`.
 
 **Working what plays.** The providers take orders, from the voice model and from agents (`music_control`,
 `play_music`), from `./music.sh` and from `POST /keryx/music-control`:
@@ -796,7 +803,8 @@ step 1, then `mcp__keryx__play_music` with "when": "queue". What plays: `mcp__ke
 
 Only for "мой плейлист …": `mcp__keryx__music_library` {"what": "playlists"}, then `mcp__keryx__play_music` with the
 playlist's id. Only for "мои любимые": `mcp__keryx__music_library` {"what": "saved"}, then `mcp__keryx__play_music`:
-the first id with "when": "now", the others with "when": "queue".
+the first id with "when": "now", the others with "when": "queue". What the user played last, and what they play most:
+`mcp__keryx__music_library` {"what": "recent"} (or "top_tracks", "top_artists").
 ```
 
 Three things made the agent play reliably in a plain chat (gpt-6.2-sol; counted over fresh sessions, each a single
@@ -851,9 +859,10 @@ Web API, so nothing can start on another device of the account.
 
    Search works from then on, with the app's keys alone: `keryx-bridge spotify status` says whether Spotify takes
    them, `keryx-bridge spotify search get lucky` tries it.
-4. The sign-in, for the user's playlists and saved tracks: `keryx-bridge spotify login` on the bridge's machine. It
-   prints an address to open in a browser, where the account's owner signs in and lets the app read the library
-   (read scopes only), and then waits for Spotify's redirect to `SPOTIFY_REDIRECT_URI`:
+4. The sign-in, for the user's playlists and saved tracks, what they played last and what they play most:
+   `keryx-bridge spotify login` on the bridge's machine. It prints an address to open in a browser, where the
+   account's owner signs in and lets the app read the library and the listening history (read scopes only), and
+   then waits for Spotify's redirect to `SPOTIFY_REDIRECT_URI`:
    - a browser on the same machine, or with that port forwarded (`ssh -L 8888:127.0.0.1:8888 <the bridge's
      machine>`): the sign-in finishes by itself;
    - a machine reached over ssh, a browser elsewhere: the browser cannot open that page and shows the address it was
@@ -863,7 +872,9 @@ Web API, so nothing can start on another device of the account.
    The sign-in is kept in `~/.local/state/keryx/spotify.json` (mode 600), and a running bridge takes it by itself. It
    lasts 180 days, Spotify's limit on a sign-in however often it is renewed: then `keryx-bridge spotify login`
    again. Until then, and after it has ended, search goes on working, and `music_library` answers with the sentence
-   that says to sign in.
+   that says to sign in. A sign-in made before the bridge asked for the listening history does not cover it:
+   `keryx-bridge spotify status` and `keryx-bridge check` say so, `recent` and the two `top_…` answer with the
+   sentence that says to sign in again, and the playlists and saved tracks go on working meanwhile.
 5. `keryx-bridge check` should then say `ok music providers: … spotify: finds music, plays` and `ok Spotify's Web
    API`, and the bridge's log `music: the providers that are on: spotify (finds music; plays), …`.
 

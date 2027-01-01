@@ -54,7 +54,8 @@
 # provider that can search, and its results come in this order. bridge/README.md, "Music".
 #   spotify   Spotify: its receiver on this machine plays (bridge/README.md, "Spotify"), and the bridge's own client
 #             of its Web API finds music (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in bridge.env) and reads the
-#             user's playlists and saved tracks (`keryx-bridge spotify login`). Without a receiver it only finds.
+#             user's playlists, saved tracks and listening (`keryx-bridge spotify login`). Without a receiver it
+#             only finds.
 #   mpris     any MPRIS player on this machine's session bus: what it plays, pause, resume, next, previous
 # Without `providers`, as here, every provider that can work on this machine is on: Spotify where its receiver is
 # installed, and MPRIS. `providers = []` turns them all off (what plays into the sink is still heard, and can be

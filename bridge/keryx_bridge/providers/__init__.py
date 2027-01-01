@@ -50,7 +50,12 @@ SETTLE_S = 2.5  # how long an order to a player may take to show in what it says
 
 # what a provider can do beyond the least (tell what its own stream plays; pause, resume, next, previous): `can`
 SEARCH = "search"  # find music by words: search()
-LIBRARY = "library"  # the user's own music: playlists(), saved(), items()
+LIBRARY = "library"  # the user's own music: playlists(), saved(), items(); what they listen to: recent(), top()
+# what the music module tells of a library: "items" of a playlist, by its id; "recent", what was played last; the
+# two "top_…", what is played most, as a kind of top()
+LIBRARY_PARTS = ("playlists", "saved", "items", "recent", "top_tracks", "top_artists")
+TOP = {"top_tracks": "track", "top_artists": "artist"}
+PERIODS = ("month", "half_year", "year")  # over how long top() counts; the middle one when nobody says
 PLAY = "play"  # play what an id names, now or after what plays: play()
 QUEUE = "queue"  # tell what comes after the current track: queue()
 PAUSED = "paused"  # knows, while nothing sounds, of a track it holds paused for this speaker: now() with no stream
@@ -179,6 +184,17 @@ class Provider:
     async def saved(self, http, limit=20, offset=0):
         """The user's saved tracks (LIBRARY)."""
         raise NotImplementedError(f"{self.label or self.name} has no saved tracks")
+
+    async def recent(self, http, limit=10, offset=0):
+        """The tracks the user played last, the latest first (LIBRARY). A provider that keeps no such list says so
+        by not having this. Ten when nobody says how many, here and in top(): a voice model told to play them
+        queues them one call each."""
+        raise NotImplementedError(f"{self.label or self.name} does not tell what was played last")
+
+    async def top(self, http, kind="track", period="half_year", limit=10, offset=0):
+        """What the user plays most, the most played first: tracks or artists (`kind`), over one of PERIODS
+        (LIBRARY)."""
+        raise NotImplementedError(f"{self.label or self.name} does not tell what is played most")
 
     async def items(self, http, id, limit=30, offset=0):
         """The tracks of a playlist, by its id (LIBRARY)."""

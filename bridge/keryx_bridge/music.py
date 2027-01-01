@@ -70,7 +70,8 @@ import aiohttp
 import numpy as np
 from aiohttp import web
 
-from .providers import KINDS, KNOWN, LIBRARY, NEEDS, ORDERS, PAUSED, PLAY, PRIVATE, QUEUE, SEARCH, clock, output
+from .providers import (KINDS, KNOWN, LIBRARY, LIBRARY_PARTS, NEEDS, ORDERS, PAUSED, PERIODS, PLAY, PRIVATE, QUEUE,
+                        SEARCH, TOP, clock, output)
 from .settings import settings as joined
 from .voice import duration, env, log, state_file
 
@@ -91,7 +92,6 @@ MUTED_DB = -120.0  # the level the board gets while the music is muted: not hear
 ACTIONS = ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off", "play", "queue", "mute", "unmute",
            "repeat_off", "repeat_all", "repeat_one", "seek")
 WITH_URI = ("play", "queue")  # these come with the id of what to play; "seek" with a value, the position in seconds
-LIBRARY_PARTS = ("playlists", "saved", "items")  # what Music.library tells: "items" of a playlist, by its id
 QUEUE_MAX = 30  # how many upcoming tracks the queue is told to: beyond it only that there are more
 NEXT_TOLD = 3  # and how many of them now_playing and the prompt's line name
 # name: (the environment's name, default, least, most, unit)
@@ -415,7 +415,7 @@ class Music:
         if asked.get("what") not in LIBRARY_PARTS:
             return web.json_response({"error": f"send what: {', '.join(LIBRARY_PARTS)}; items with id, the id of a "
                                       "playlist"}, status=400)
-        answer = await self.library(asked["what"], asked.get("id"), limit, offset)
+        answer = await self.library(asked["what"], asked.get("id"), limit, offset, asked.get("period"))
         return web.json_response(answer, status=409 if "error" in answer else 200)
 
     def spawn(self, coroutine):
@@ -696,14 +696,22 @@ class Music:
         return await self.ask(SEARCH, f"search {query!r}", lambda provider, http:
                               provider.search(http, query, kinds, limit))
 
-    async def library(self, what, id=None, limit=None, offset=0):
+    async def library(self, what, id=None, limit=None, offset=0, period=None):
         """The user's own music, of every provider that has a library: `what` is "playlists" or "saved" (the saved
-        tracks), or "items" with the `id` of a playlist, which goes to the provider whose id it is. Answers as
-        search() does, with "total": {"<name>": how many there are in all} where a provider tells; `limit` and
-        `offset` page through them (without `limit`, as many as each provider gives by itself). Never raises."""
+        tracks), or "items" with the `id` of a playlist, which goes to the provider whose id it is; and of what
+        they listen to, "recent" (the tracks played last, the latest first) or "top_tracks" and "top_artists" (the
+        most played first, over `period`, one of PERIODS: half a year without it). Answers as search() does, with
+        "total": {"<name>": how many there are in all} where a provider tells; `limit` and `offset` page through
+        them (without `limit`, as many as each provider gives by itself). A provider that has a library and not
+        this part of it is named in "failed". Never raises."""
         if what not in LIBRARY_PARTS:
             return {"error": f"what is one of {', '.join(LIBRARY_PARTS)}"}
+        if period not in (None, "") and (what not in TOP or period not in PERIODS):
+            return {"error": f"period goes with {' and '.join(TOP)}, and is one of {', '.join(PERIODS)}"}
         page = ({} if limit is None else {"limit": limit}) | {"offset": offset or 0}
+        if what in TOP:
+            return await self.ask(LIBRARY, what, lambda provider, http:
+                                  provider.top(http, TOP[what], period or "half_year", **page))
         if what == "items":
             only, wanted, wrong = self.addressed(id, LIBRARY)
             if only is None:
