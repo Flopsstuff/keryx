@@ -35,8 +35,8 @@ docs name nobody (the examples use Alex and Sam).
    when the pause between them was too short to cut) is tagged with both. Real overlapping speech is not caught: the
    windows hold both voices and none wins.
 
-The bridge takes each utterance's audio from the board's stream between its first and last word as speech-to-text
-times them, leaving out the words the echo filter gave to Keryx itself. The board sends the processed beam (L,
+The bridge takes each utterance's audio from the board's stream, between the times xAI's voice detection gives for
+its start and its end (less the silence that ended the turn). The board sends the processed beam (L,
 `stt channel l`), so the bundle for the bridge is made on L (`--channel l`); R, the ASR beam, measures the same.
 
 ## Setup

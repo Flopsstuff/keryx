@@ -1,31 +1,34 @@
-"""MCP servers whose tools the live voice model calls itself, without Hermes.
+"""MCP servers whose tools the live voice model calls itself, without the agent.
 
 The bridge is the MCP client (Streamable HTTP): it lists a server's tools, offers the allowed ones to the model as
 plain functions named `server__tool`, and passes the model's calls on. xAI sees the tools, what goes into them and
-what comes out, never a server's address or token. Nothing here knows what a server is for: that is all in the config,
-`~/.config/keryx/mcp.json` (KERYX_MCP_CONFIG), read again whenever it changes:
+what comes out, never a server's address or token. Nothing here knows what a server is for: that is all in the
+settings file (settings.py), one `[mcp.<name>]` table a server, read again whenever the file changes:
 
-    {"hue": {"url": "http://127.0.0.1:4830/mcp",   the server's Streamable HTTP endpoint
-             "token_env": "HUEMCP_TOKEN",          setting (bridge.env) with its bearer token, if it wants one
-             "tools": ["get_home", "set_*"],       what the model may call, by name or pattern; nothing else is offered
-             "context": ["get_home"],              called without arguments as a conversation starts, for the prompt
-             "hint": "The lights at home",         what it is for, for the prompt
-             "timeout": 10}}                       s an answer may take
+    [mcp.hue]
+    url = "http://127.0.0.1:4830/mcp"     the server's Streamable HTTP endpoint
+    token_env = "HUEMCP_TOKEN"            setting (bridge.env) with its bearer token, if it wants one
+    tools = ["get_home", "set_*"]         what the model may call, by name or pattern; nothing else is offered
+    context = ["get_home"]                called without arguments as a conversation starts, for the prompt
+    hint = "The lights at home"           what it is for, for the prompt
+    timeout = 10                          s an answer may take
 
 Every conversation asks the servers anew while its xAI session is being set up. A server that does not answer is left
-out of that conversation, and what it is for goes to Hermes, as without it.
+out of that conversation, and what it is for goes to the agent, as without it.
+
+The bridge is an MCP server too, for agents that work the speaker: that is mcpserver.py, and another matter.
 """
 
 import asyncio
 import fnmatch
 import json
-import pathlib
 import re
 import time
 
 import aiohttp
 
 from . import __version__
+from .settings import settings
 from .voice import env, log
 
 PROTOCOL = "2025-06-18"
@@ -47,17 +50,13 @@ def clip(text, limit):
     return text if len(text) <= limit else text[:limit] + " … (cut)"
 
 
-def config_path():
-    return pathlib.Path(env("KERYX_MCP_CONFIG", "~/.config/keryx/mcp.json")).expanduser()
-
-
 class Server:
     def __init__(self, name, spec):
         if not isinstance(spec, dict) or not str(spec.get("url") or "").startswith(("http://", "https://")):
-            raise ValueError(f"{name}: needs a \"url\" with http:// or https://")
+            raise ValueError(f"[mcp.{name}] needs a url with http:// or https://")
         for key in ("tools", "context"):
             if not isinstance(spec.get(key, []), list):
-                raise ValueError(f"{name}: \"{key}\" is a list of tool names")
+                raise ValueError(f"[mcp.{name}]: {key} is a list of tool names")
         self.name = name
         self.url = spec["url"]
         self.token_env = spec.get("token_env")
@@ -181,36 +180,24 @@ class Server:
 
 
 class Servers:
-    """The servers of the config, for every conversation."""
+    """The servers of the settings file, for every conversation."""
 
     def __init__(self):
         self.servers = []
-        self.stamp = None
+        self.tables = None  # the [mcp.…] tables the servers were made from
         self.task = None
 
     def load(self):
-        path = config_path()
-        try:
-            stamp = (path, path.stat().st_mtime_ns)
-        except OSError:
-            stamp = None
-        if stamp == self.stamp:
+        """Makes the servers anew when the settings file says something else about them than the last time."""
+        settings.load()
+        if settings.mcp == self.tables:
             return
-        self.stamp, self.servers = stamp, []
-        if stamp is None:
-            return
-        try:
-            config = json.loads(path.read_text())
-            if not isinstance(config, dict):
-                raise ValueError("not an object of servers by name")
-        except (OSError, ValueError) as e:
-            log(f"MCP: {path} is not used: {e}")
-            return
-        for name, spec in config.items():
+        self.tables, self.servers = settings.mcp, []
+        for name, spec in settings.mcp.items():
             try:
                 self.servers.append(Server(name, spec))
             except (ValueError, TypeError) as e:
-                log(f"MCP: {path}: {e}")
+                log(f"MCP: {settings.path}: {e}")
 
     def refresh(self, http):
         """The task that asks every server anew, one at a time however many want it."""

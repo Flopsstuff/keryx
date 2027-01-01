@@ -1,7 +1,14 @@
 """keryx-bridge: run the voice bridge, check its settings, or talk to a running one.
 
   keryx-bridge run [options]     the bridge itself (what the systemd service runs)
-  keryx-bridge check             settings, the system prompt, voice ID, Hermes and xAI, without a board
+  keryx-bridge check             settings, the prompts, voice ID, which agent is on and whether it answers, xAI
+                                 (a client secret for a conversation, by which credential; text-to-speech), the
+                                 settings file (keryx.toml) with its MCP servers and the clients of the bridge's
+                                 own, the music providers that are on and what each can do here, without a board
+  keryx-bridge xai login|status|logout|secret   the bridge's own sign-in to the xAI subscription, which the
+                                 conversations then run on; `secret` mints a client secret and says how
+  keryx-bridge phrases [--refresh]   what the speaker says when a conversation cannot start: record the
+                                 phrases that are missing (--refresh: all of them anew) and list them
   keryx-bridge pair [options]    give the board on USB the Wi-Fi, this bridge's address and its token
   keryx-bridge status            what a running bridge on this machine knows about the board
   keryx-bridge volume 60|+10|-10 set the board's volume through a running bridge
@@ -14,13 +21,22 @@
   keryx-bridge music [duck|attack|release|gain|fade VALUE]   the music's settings in a running bridge, or change
                                  one: times quieter during a conversation, ms down, ms back, dB against the
                                  answers, ms of fade in and out
-  keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|mute|unmute   an order to what plays, or
-                                 the music's own mute (it goes on, unheard)
-  keryx-bridge music play|queue URI   play a Spotify URI on the speaker, or add a track to the queue
+  keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|repeat_off|repeat_all|repeat_one|mute|unmute
+                                 an order to what plays, or the music's own mute (it goes on, unheard)
+  keryx-bridge music seek SECONDS   move to a position in the track that plays (90, or 1:30)
+  keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N] [--json]   what the music
+                                 providers that are on find, each result with its id (tracks without --kinds)
+  keryx-bridge music library playlists|saved|items ID [--limit N] [--offset N] [--json]   the user's own music:
+                                 their playlists, their saved tracks, the tracks of one playlist
+  keryx-bridge music play|queue ID   play what an id names on the speaker (any provider's, as search or the
+                                 library gave it), or add a track to the queue
   keryx-bridge music now         what plays, as far as it is known: the track, the position, paused, muted
-  keryx-bridge music queue       and every track queued after it (Spotify on the speaker)
-  keryx-bridge services [--refresh]   live mode: the services the voice model is told Hermes has (its MCP
-                                 servers), from the bridge's file of them; --refresh asks every server anew
+  keryx-bridge music queue       and every track queued after it (where the player has a queue)
+  keryx-bridge services [--refresh]   the services the voice model is told the agent has, from the bridge's
+                                 file of them; --refresh asks the agent for them anew
+  keryx-bridge spotify login|status|logout|search|playlists|saved|items   the bridge's read-only use of
+                                 Spotify's Web API, which the music provider "spotify" finds music with: the
+                                 sign-in for the user's library, and what it answers without a bridge running
   keryx-bridge wakes [N]         the latest N (10) wakes in the wake log: id, time, score, label
   keryx-bridge wake-label false|true|none [ID]   label a wake in the wake log, the latest without an ID
 """
@@ -33,14 +49,17 @@ import pathlib
 import socket
 import sys
 import time
+from urllib.parse import urlencode
 
 import aiohttp
 
-from . import __version__
+from . import __version__, agents, phrases, spotify_web, xai
 from .announce import settings as ntfy_settings
-from .mcp import config_path, servers
+from .mcp import servers
 from .server import add_server_arguments, serve
-from .voice import CONFIG, add_arguments, duration, env, finish_arguments, system_prompt
+from .settings import EXAMPLE, as_toml, old_mcp_config, settings
+from .voice import CONFIG, PACKAGE, TTS, add_arguments, duration, env, finish_arguments
+from .voice import config_path as setting_path
 from .voiceid import VoiceID
 
 
@@ -55,29 +74,27 @@ def run(argv):
         pass
 
 
-async def live_services(argv):
-    """What the voice model's prompt says of Hermes' services; collects them first when that is due or asked for."""
-    from .live import services  # live mode's own module
-
+async def agent_services(argv):
+    """What the voice model's prompt says of the agent's services, from what the agent keeps of them; the agent is
+    asked first when nothing is kept yet, or with --refresh. The exit code: 0 unless the asking failed."""
     parser = argparse.ArgumentParser(prog="keryx-bridge services",
-                                     description="The services live mode's voice model is told Hermes has.")
-    add_arguments(parser, "recordings/bridge")
-    parser.add_argument("--refresh", action="store_true", help="ask every MCP server that is on anew")
-    args = finish_arguments(parser.parse_args(argv))
+                                     description="The services the voice model is told the agent has.")
+    agents.add_arguments(parser)
+    parser.add_argument("--refresh", action="store_true", help="ask the agent for its services anew")
+    args = parser.parse_args(argv)
     async with aiohttp.ClientSession() as session:
-        hermes = {"Authorization": f"Bearer {env('HERMES_API_KEY')}"}
-        async with session.get(f"{args.hermes}/models", headers=hermes, timeout=aiohttp.ClientTimeout(total=10)) as r:
-            model = (await r.json())["data"][0]["id"]
-        app = argparse.Namespace(args=args, session=session, hermes=hermes, model=model)
-        lines = services.lines(app)
-        if args.refresh:
-            if services.task is not None:
-                await services.task
-            await services.collect(app, again=True)
-        elif services.task is not None:
-            await services.task
-        lines = [services.line(s) for s in services.servers if s.get("enabled")]
-    print(f"\n{services.path()}\n" + ("\n".join(f"- {line}" for line in lines) or "no service is on"))
+        agent = agents.chosen(args, session)
+        if agent is None:
+            print("\nno agent is on: the voice model is told of no agent's services")
+            return 0
+        came = await agent.collect(again=args.refresh)
+        lines = agent.services()
+    print(f"\nThe services of {agent.label}, as the voice model is told of them" + (f" ({kept})" if (
+        kept := agent.services_file()) else "") + ":")
+    print("\n".join(f"- {line}" for line in lines) or "none")
+    if came is not None:
+        print(f"\n{came[1]}")
+    return 0 if came is None or came[0] else 1
 
 
 async def check_services():
@@ -89,16 +106,16 @@ async def check_services():
         print(f"  {'ok ' if good else 'BAD'}  {what}{': ' + detail if detail else ''}")
 
     print(f"config: {CONFIG or 'none (the environment only)'}")
-    for name in ("XAI_API_KEY", "HERMES_API_KEY", "KERYX_BRIDGE_TOKEN"):
+    for name in ("XAI_API_KEY", "KERYX_BRIDGE_TOKEN"):
         try:
             report(bool(env(name)), name, "set")
         except SystemExit:
             report(False, name, "missing")
+    path = setting_path(env("KERYX_LIVE_PROMPT_PATH", str(PACKAGE / "prompts" / "live.md")))
     try:
-        prompt, source = system_prompt(None)
-        report(True, "system prompt", f"{source}, {len(prompt)} chars")
-    except SystemExit as e:
-        report(False, "system prompt", str(e))
+        report(True, "the voice model's prompt", f"{path}, {len(path.read_text().strip())} chars")
+    except (OSError, ValueError) as e:
+        report(False, "the voice model's prompt", f"KERYX_LIVE_PROMPT_PATH: {e}")
     folder = pathlib.Path(env("KERYX_VOICEID", "~/.local/share/keryx/voiceid")).expanduser()
     if why := VoiceID.available(folder):
         print(f"  --   voice ID off: {why} (voiceid/README.md)")
@@ -108,23 +125,22 @@ async def check_services():
             report(True, "voice ID", f"{', '.join(voiceid.names[:-1])} from {folder}")
         except Exception as e:  # noqa: BLE001 - a broken bundle is a finding, not a crash
             report(False, "voice ID", f"{folder}: {e!r}")
-    hermes = env("HERMES_URL", "http://127.0.0.1:8642/v1")
     async with aiohttp.ClientSession() as session:
+        await check_agent(session, report)
+        # the conversation's session: whether the bridge is signed in, and a real client secret, as a wake asks
+        signed = xai.status()
+        print("  --   xAI subscription: " + ("signed in" if signed["signed_in"] else xai.gone(xai.load()))
+              + f"; the order is {', then '.join(xai.NAMES[by] for by in signed['auth'])} (KERYX_XAI_AUTH)")
         try:
             t0 = time.monotonic()
-            headers = {"Authorization": f"Bearer {env('HERMES_API_KEY', '')}"}
-            async with session.get(f"{hermes}/models", headers=headers,
-                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                body = await resp.text()
-                detail = f"{hermes}, HTTP {resp.status}, {(time.monotonic() - t0) * 1000:.0f} ms"
-                if resp.status == 200:
-                    detail += f", model {json.loads(body)['data'][0]['id']!r}"
-                report(resp.status == 200, "Hermes", detail)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            report(False, "Hermes", f"{hermes}: {e!r}")
+            secret = await xai.client_secret(session)
+            report(True, "xAI client secret for a conversation",
+                   f"by {secret['how']}, in {(time.monotonic() - t0) * 1000:.0f} ms, model {secret['model']}")
+        except xai.XaiError as e:
+            report(False, "xAI client secret for a conversation", f"{e.reason}: {e}")
         try:
             t0 = time.monotonic()
-            url = f"wss://api.x.ai/v1/tts?language=ru&voice={env('XAI_VOICE', 'eve')}&codec=pcm&sample_rate=24000"
+            url = f"{TTS}?language=ru&voice={env('XAI_VOICE', 'eve')}&codec=pcm&sample_rate=24000"
             async with session.ws_connect(url, headers={"Authorization": f"Bearer {env('XAI_API_KEY', '')}"}) as ws:
                 await ws.send_str(json.dumps({"type": "text.delta", "delta": "Проверка."}))
                 await ws.send_str(json.dumps({"type": "text.done"}))
@@ -134,13 +150,17 @@ async def check_services():
                        f"voice {env('XAI_VOICE', 'eve')}, first audio in {(time.monotonic() - t0) * 1000:.0f} ms"
                        if good else str(event)[:200])
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            report(False, "xAI text-to-speech", repr(e))
-        await servers.refresh(session)
-        if not servers.servers:
-            print(f"  --   no MCP servers for the voice model: {config_path()}")
-        for server in servers.servers:
-            report(server.error is None and bool(server.tools), f"MCP {server.name}", server.error or
-                   f"{server.url}, tools: {', '.join(t['name'] for t in server.tools) or 'none is allowed'}")
+            report(False, "xAI text-to-speech", f"{type(e).__name__}: {e}")  # not its repr: that has the key
+        said = phrases.Phrases(setting_path(env("KERYX_FAILURE_PHRASES_PATH", str(phrases.DEFAULT))),
+                               env("XAI_VOICE", "eve"), 24000)
+        texts = said.texts()
+        recorded = [kind for kind in texts if said.recorded(kind)]
+        print(f"  --   recorded phrases for a conversation that cannot start: {len(recorded)} of {len(texts)} in "
+              f"{said.folder}" + ("" if len(recorded) == len(texts) else
+                                  " (the bridge records the rest when it starts, or `keryx-bridge phrases`)"))
+        await servers.refresh(session)  # reads the settings file, and asks the MCP servers it names
+        check_settings(report)
+        await check_music(report, session)
         url, headers = ntfy_settings()
         if not url:
             print("  --   ntfy announcements off: no KERYX_NTFY_URL")
@@ -150,8 +170,115 @@ async def check_services():
                                        timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     report(resp.status == 200, "ntfy announcements", f"{url}, HTTP {resp.status}")
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                report(False, "ntfy announcements", f"{url}: {e!r}")
+                report(False, "ntfy announcements", f"{url}: {type(e).__name__}: {e}")
     return ok
+
+
+async def check_agent(session, report):
+    """Which agent is on and why that one, its own settings, and whether it answers. One of three things is said: no
+    agent is on, and the speaker works without one; the agent answers; or it is on and away, which fails nothing,
+    since the bridge serves the board without it and goes on trying. What does fail is a setting that is wrong: a
+    kind that is no agent, a key the agent does not take, an address that is something else."""
+    kind, why, wrong = agents.kind()
+    if wrong:
+        report(False, "agent", wrong)
+    if kind == agents.NONE:
+        print(f"  --   no agent is on ({why}): the speaker works without one, the voice model alone with its own "
+              "tools. To join one, see bridge/README.md, \"The agent\"")
+        return
+    parser = argparse.ArgumentParser()
+    agents.add_arguments(parser)
+    try:
+        agent = agents.chosen(parser.parse_args([]), session, quiet=True)
+    except SystemExit as e:
+        report(False, f"agent {kind}", str(e))
+        return
+    print(f"  --   the agent is {agent.label} ({why})")
+    for state, what, detail in agent.check():
+        if state is None:
+            print(f"  --   {what}: {detail}")
+        else:
+            report(state, what, detail)
+    away = await agent.reach()
+    if away is None:
+        report(True, "agent", agent.described())
+    elif agent.wrong:
+        report(False, "agent", away)
+    else:
+        print(f"  --   agent: {agent.label} is on and away. {away} The speaker works without it meanwhile: a request "
+              "for it is answered with a spoken failure, and the bridge goes on trying")
+
+
+def check_settings(report):
+    """The settings file (settings.py) and what it joins to the bridge: the MCP servers for the voice model, as they
+    answered just now, and the clients of the bridge's own MCP server, by name."""
+    if settings.error:
+        report(False, "settings file", f"{settings.path}: {settings.error}")
+    elif settings.stamp[1] is None:
+        print(f"  --   no settings file {settings.path}: copy {EXAMPLE} there to join MCP servers and agents")
+    else:
+        report(not settings.problems, "settings file", "; ".join([str(settings.path)] + settings.problems))
+    if not settings.mcp:
+        print("  --   no MCP servers for the voice model: no [mcp.<name>] in the settings file")
+    made = {server.name: server for server in servers.servers}
+    for name in settings.mcp:
+        server = made.get(name)
+        if server is None:
+            report(False, f"MCP {name}", "its table needs a url with http:// or https://, and lists of tool names")
+        else:
+            report(server.error is None and bool(server.tools), f"MCP {name}", server.error or
+                   f"{server.url}, tools: {', '.join(t['name'] for t in server.tools) or 'none is allowed'}")
+    if old := old_mcp_config():
+        if settings.mcp:
+            print(f"  --   {old} is no longer read and can be deleted: the settings file has the MCP servers")
+        else:
+            try:
+                tables = as_toml(json.loads(old.read_text()))
+            except (OSError, ValueError, AttributeError) as e:
+                tables = f"# (it could not be read: {e})"
+            report(False, "MCP servers", f"{old} is no longer read. Put its servers into {settings.path} as below, "
+                                         f"then delete it:\n\n{tables}\n")
+    if not settings.clients:
+        print("  --   the bridge's own MCP server is off: no [clients.<name>] in the settings file")
+    for name, client in settings.clients.items():
+        why = client.shut_out(env("KERYX_BRIDGE_TOKEN", ""))
+        report(why is None, f"client {name} of the bridge's MCP server", why or f"token in {client.token_env}")
+
+
+async def check_music(report, session):
+    """The music (music.py): whether this machine has a channel for it to the board, the providers that are on, as
+    the settings file says or by default, what each can do here, and for Spotify whether its Web API takes the app's
+    keys (search) and the user is signed in (the library)."""
+    from .music import chosen
+    from .music import settings as channel
+    from .providers import SEARCH
+
+    command, sink, off = channel()
+    print("  --   music to the board: " + (f"what plays into the PipeWire sink {sink!r} here" if command else
+                                           f"none from this machine ({off}); its providers still find music"))
+    listed, remarks = settings.music.get("providers"), []
+    providers = chosen(listed, say=remarks.append)
+    can = "; ".join(f"{p.name}: " + ("finds music, " if SEARCH in p.can else "")
+                    + (f"cannot play here ({why})" if (why := p.here()) else "plays") for p in providers)
+    wrong = [remark for remark in remarks if "though" not in remark]  # a provider that cannot play here is said above
+    report(not wrong, "music providers", ("as the settings file says" if listed is not None else
+                                          "every one that can work here") + f": {can or 'none'}"
+           + "".join(f"; {remark}" for remark in wrong))
+    if any(p.name == "spotify" for p in providers):
+        known = spotify_web.status()
+        try:
+            await spotify_web.app_token(session)
+            report(True, "Spotify's Web API", "it takes the app's keys: search works")
+        except spotify_web.SpotifyError as e:
+            if known["keys"] and (e.status is None or e.status == 429 or e.status >= 500):
+                # Spotify away for a moment is not a fault of the settings: it must not fail the check, which
+                # install.sh runs before it restarts the service
+                print(f"  --   Spotify's Web API: no answer to tell whether search works: {e}")
+            else:
+                report(False, "Spotify's Web API", f"search does not work: {e}")
+        print("  --   Spotify sign-in, for the user's playlists and saved tracks: " + (
+            f"kept in {known['store']}" if known["signed_in"] else
+            f"{'has ended' if known['lapsed'] else 'none'}: run `{spotify_web.LOGIN_COMMAND}`"))
 
 
 async def control(method, path, body=None, timeout=10):
@@ -164,7 +291,7 @@ async def control(method, path, body=None, timeout=10):
                                        timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
                 return resp.status, await resp.json()
         except aiohttp.ClientError as e:
-            raise SystemExit(f"no bridge at {url}: {e!r}")
+            raise SystemExit(f"no bridge at {url}: {type(e).__name__}: {e}")
 
 
 BOARD_USB = (0x303A, 0x8000)  # the Keryx firmware's USB VID:PID
@@ -268,6 +395,69 @@ def pair(argv):
         sys.exit(1)
 
 
+def music(rest):
+    """`keryx-bridge music …`: the music of the bridge running on this machine; what to exit with."""
+    def answered(status, answer):
+        print(json.dumps(answer, ensure_ascii=False))
+        return 0 if status == 200 else 1
+
+    if rest[:1] in (["search"], ["library"]):
+        parser = argparse.ArgumentParser(prog=f"keryx-bridge music {rest[0]}")
+        if rest[0] == "search":
+            parser.add_argument("words", nargs="+", help="what to look for")
+            parser.add_argument("--kinds", default="track", help="track,album,artist,playlist (%(default)s)")
+            parser.add_argument("--limit", type=int, default=3, help="of each kind (%(default)s)")
+        else:
+            parser.add_argument("what", choices=["playlists", "saved", "items"])
+            parser.add_argument("id", nargs="?", help="with items: the playlist's id")
+            parser.add_argument("--limit", type=int, help="how many (as many as the provider gives by itself)")
+            parser.add_argument("--offset", type=int, default=0, help="how many to skip (%(default)s)")
+        parser.add_argument("--json", action="store_true", help="the answer as the bridge gives it")
+        args = parser.parse_args(rest[1:])
+        asked = {"q": " ".join(args.words), "kinds": args.kinds, "limit": args.limit} if rest[0] == "search" else \
+            {key: value for key in ("what", "id", "limit", "offset") if (value := getattr(args, key)) is not None}
+        status, answer = asyncio.run(control("GET", f"music-{rest[0]}?{urlencode(asked)}", timeout=30))
+        if args.json or "results" not in answer:
+            return answered(status, answer)
+        for item in answer["results"]:  # a line a result: its id first, which `music play` takes
+            by = item.get("artist") or item.get("owner") or item.get("show")
+            more = [f"album {item['album']!r}" if item.get("album") else "", str(item.get("year", "")),
+                    f"{item['tracks']} tracks" if "tracks" in item else ""]
+            print(f"{item.get('id')}  {item.get('provider')} {item.get('kind')}: {item.get('title')!r}"
+                  + (f" by {by}" if by else "") + "".join(f", {word}" for word in more if word))
+        for name, total in (answer.get("total") or {}).items():
+            print(f"({name}: {total} in all)")
+        for name, why in (answer.get("failed") or {}).items():  # a provider's own trouble, in its words
+            print(f"{name}: {why}", file=sys.stderr)
+        if not answer["results"] and not answer.get("failed"):
+            print("(nothing found)")
+        return 0 if status == 200 else 1
+    if rest == ["now"]:
+        status, answer = asyncio.run(control("GET", "status"))
+        return answered(status, answer.get("now_playing") if status == 200 else answer)
+    if rest == ["queue"]:
+        return answered(*asyncio.run(control("GET", "music-queue")))
+    if len(rest) == 2 and rest[0] in ("play", "queue"):
+        return answered(*asyncio.run(control("POST", "music-control", {"action": rest[0], "id": rest[1]})))
+    if len(rest) == 2 and rest[0] == "seek":
+        try:
+            seconds = 0.0
+            for part in rest[1].split(":"):  # 90, or 1:30
+                seconds = seconds * 60 + float(part)
+        except ValueError:
+            sys.exit("keryx-bridge music seek SECONDS (90, or 1:30)")
+        return answered(*asyncio.run(control("POST", "music-control", {"action": "seek", "value": seconds})))
+    if len(rest) == 1:
+        return answered(*asyncio.run(control("POST", "music-control", {"action": rest[0]})))
+    if len(rest) in (0, 2):
+        try:
+            body = {rest[0]: float(rest[1])} if rest else None
+        except ValueError:
+            sys.exit("keryx-bridge music duck|attack|release|gain|fade NUMBER")
+        return answered(*asyncio.run(control("POST" if rest else "GET", "music-settings", body)))
+    sys.exit(f"unknown command music {' '.join(rest)!r}\n\n{__doc__.strip()}")
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help"):
@@ -282,8 +472,14 @@ def main():
         pair(rest)
     elif command == "check":
         sys.exit(0 if asyncio.run(check_services()) else 1)
+    elif command == "xai":
+        sys.exit(xai.main(rest))
+    elif command == "spotify":
+        sys.exit(spotify_web.main(rest))
+    elif command == "phrases":
+        sys.exit(phrases.main(rest))
     elif command == "services":
-        asyncio.run(live_services(rest))
+        sys.exit(asyncio.run(agent_services(rest)))
     elif command == "status":
         status, body = asyncio.run(control("GET", "status"))
         print(json.dumps(body, ensure_ascii=False, indent=1))
@@ -327,27 +523,8 @@ def main():
         status, answer = asyncio.run(control("POST", "end", {"now": bool(rest)}))
         print(json.dumps(answer, ensure_ascii=False))
         sys.exit(0 if status == 200 else 1)
-    elif command == "music" and rest == ["now"]:
-        status, answer = asyncio.run(control("GET", "status"))
-        print(json.dumps(answer.get("now_playing") if status == 200 else answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and rest == ["queue"]:
-        status, answer = asyncio.run(control("GET", "music-queue"))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and (len(rest) == 1 or len(rest) == 2 and rest[0] in ("play", "queue")):
-        body = {"action": rest[0]} | ({"uri": rest[1]} if len(rest) == 2 else {})
-        status, answer = asyncio.run(control("POST", "music-control", body))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
-    elif command == "music" and len(rest) in (0, 2):
-        try:
-            body = {rest[0]: float(rest[1])} if rest else None
-        except ValueError:
-            sys.exit("keryx-bridge music duck|attack|release|gain|fade NUMBER")
-        status, answer = asyncio.run(control("POST" if rest else "GET", "music-settings", body))
-        print(json.dumps(answer, ensure_ascii=False))
-        sys.exit(0 if status == 200 else 1)
+    elif command == "music":
+        sys.exit(music(rest))
     elif command == "wakes" and len(rest) <= 1 and all(x.isdigit() for x in rest):
         status, answer = asyncio.run(control("GET", f"wakes?count={rest[0] if rest else 10}"))
         if status != 200:

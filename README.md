@@ -3,8 +3,9 @@
 **A "Hey Keryx" voice speaker for the [Hermes agent](https://github.com/NousResearch/hermes-agent).** A
 [XIAO ESP32S3](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) on a
 [Seeed reSpeaker Flex XVF3800](https://wiki.seeedstudio.com/respeaker_flex_introduction/) listens for its wake word
-on the device, then lets you talk to Hermes out loud: your request goes over Wi-Fi to a small voice bridge next to
-Hermes, and the answer comes back as speech. A sibling of [RaspiDR](https://github.com/Flopsstuff/raspidr) on
+on the device, then lets you talk to Hermes out loud: the microphone goes over Wi-Fi to a small voice bridge next
+to Hermes, a realtime voice model holds the conversation there and hands Hermes the work, and the answer comes back
+as speech. A sibling of [RaspiDR](https://github.com/Flopsstuff/raspidr) on
 different hardware.
 
 *Keryx* (κῆρυξ) is Greek for a herald — the one who speaks aloud for Hermes.
@@ -39,23 +40,31 @@ The first Keryx, built into an Edifier R1100 speaker ([how](docs/assembly.md)):
   for this project and running on the ESP32-S3; nothing leaves the room until it is said.
 - **Talk, not commands.** After the wake word the conversation goes on without it: ask a follow-up, or talk over an
   answer to stop it. A few seconds of silence end the conversation.
-- **Hermes does the thinking.** Requests go to Hermes through its OpenAI-compatible API, with all its tools, memory
-  and skills; the answers are short and written for the ear.
+- **A voice that answers at once.** The conversation is held by xAI's realtime voice model: it hears you while it
+  talks, answers small talk and simple questions itself in about half a second, and works the speaker (the volume,
+  the music, the microphone) without a round trip.
+- **Hermes does the thinking.** What needs an action, your data or memory the voice model hands to Hermes through
+  its OpenAI-compatible API, with all its tools, memory and skills; the answers are short and written for the ear,
+  and said word for word.
 - **It knows who is talking.** Optionally, the bridge recognizes the household's voices and puts who is speaking,
   and how sure it is, in front of every request (`[voice: Alex 0.97]`, or `unknown` for a guest), so Hermes can
   answer each of them personally. The voice profiles come from a few minutes of each person talking through the
   board and stay on your machines ([voice ID](voiceid/README.md)).
-- **Hermes can speak first.** The bridge gives Hermes `say.sh` for reminders, timers and anything you asked to be
-  told later, and `set_volume.sh` for the speaker's volume.
+- **Hermes can speak first, and works the speaker.** The bridge is an MCP server too: the speaker as tools for
+  Hermes and other agents, on any machine. `say` for reminders, timers and anything you asked to be told later, the
+  volume, the microphone, the conversation, the music ([the bridge](bridge/README.md#the-speaker-as-an-mcp-server)).
 - **The room stays clean.** The XVF3800 cancels Keryx's own voice from the microphones (its playback is the echo
-  reference), beam-forms towards the speaker and suppresses noise; the bridge filters what echo is left.
+  reference), beam-forms towards the speaker and suppresses noise.
 
 ## How it works
 
 ![Keryx architecture: the board's microphones go through the XVF3800 and the wake word on the ESP32-S3, then over a Wi-Fi WebSocket to the voice bridge on a Raspberry Pi 5, which runs xAI speech-to-text, Hermes and xAI text-to-speech and streams the answer back to the board's speaker](docs/images/keryx-architecture.jpg)
 
-From the end of a sentence to the first sound takes about a second plus Hermes' own thinking time. Speech costs
-roughly $0.004 per exchange with xAI ([why xAI](docs/speech-providers.md)).
+The voice model starts to answer about half a second after you stop; what it hands to Hermes takes Hermes' own
+thinking time, with a quiet sound meanwhile. The conversations run on an xAI subscription the bridge is signed in
+to, or on an xAI API key, billed by the minute ([the bridge](bridge/README.md#signing-in-to-xai)). The picture
+above still shows the first design, speech-to-text → Hermes → text-to-speech, which the voice model replaced
+([its measurements](docs/speech-providers.md)).
 
 ## What you need
 
@@ -63,8 +72,9 @@ roughly $0.004 per exchange with xAI ([why xAI](docs/speech-providers.md)).
   U.FL Wi-Fi antenna, and a speaker on its 3.5 mm output (or a 4 Ω speaker on its JST amplifier output, which needs
   the 12 V input).
 - [Hermes](https://github.com/NousResearch/hermes-agent) with its API server enabled.
-- An [xAI API key](https://console.x.ai) for speech-to-text and text-to-speech.
-- A Linux machine on the same network for the bridge — usually the one running Hermes. Python 3.10+, git-lfs.
+- An [xAI API key](https://console.x.ai): the conversations run on it unless the bridge is signed in to an xAI
+  subscription, and what Keryx says on its own always does.
+- A Linux machine on the same network for the bridge — usually the one running Hermes. Python 3.11+, git-lfs.
 
 ## Quick start
 

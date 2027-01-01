@@ -33,7 +33,7 @@ RestartPreventExitStatus=10
 
 # --- The file system: an empty root, and only what the receiver needs put into it -------------------------------
 # Hides the whole home directory (~/.ssh, ~/.config/keryx, ~/.hermes, ~/keryx, ~/.local/share/keryx,
-# ~/.spotify-mcp, browser profiles, shell history), /var, /boot, /media, /opt, and all of /run: the Docker socket
+# ~/.local/state/keryx, browser profiles, shell history), /var, /boot, /media, /opt, and all of /run: the Docker socket
 # (for a user in the docker group that is root), the system D-Bus and the sockets of whatever else runs there.
 TemporaryFileSystem=/:ro
 # the system's programs and libraries, read-only (the binary is static but for libc and the PipeWire client)

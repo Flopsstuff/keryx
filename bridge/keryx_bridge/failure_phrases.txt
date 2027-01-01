@@ -1,0 +1,16 @@
+# What the speaker says when a conversation cannot start (keryx_bridge/phrases.py). One line per kind of failure,
+# `kind: text`; a line that starts with # is a comment. The kinds:
+#   no-credentials  nothing to ask xAI with: the bridge is not signed in to the subscription and has no API key
+#   limit           the subscription's or the key's limit is reached
+#   refused         xAI does not take the sign-in or the key
+#   unreachable     xAI does not answer, or the network is down
+#   failed          the session did not start for another reason (xAI did not take its settings)
+# Each is recorded once with xAI text-to-speech, in the voice of `say.sh`, and kept as a file, so keep them short
+# and spoken; xAI's speech tags work ([sigh], <soft>…</soft>). A changed text is recorded anew when the bridge
+# starts, or with `keryx-bridge phrases`. A file of your own, in the language of the household:
+# KERYX_FAILURE_PHRASES_PATH; a kind it leaves out keeps the text below.
+no-credentials: Не могу начать разговор: я не вошёл в аккаунт xAI, и ключа у меня тоже нет.
+limit: Не могу начать разговор: лимит xAI исчерпан. Попробуй позже.
+refused: Не могу начать разговор: xAI не принимает мой вход. Нужно войти заново.
+unreachable: Не могу начать разговор: xAI не отвечает. Проверь интернет и позови меня ещё раз.
+failed: Не получилось начать разговор. Позови меня ещё раз.

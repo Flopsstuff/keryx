@@ -113,7 +113,8 @@ predecessors.
   keeps 8 static RX buffers. About 33 KB of internal RAM stays free with Wi-Fi connected. The app builds for size
   except the wake word and its frontend (`-O2`); `partitions.csv` has two 3 MB app slots, for updates over Wi-Fi
   later, and 1.9 MB for a filesystem.
-- What speech-to-text hears (`stt channel [l|r|a]`, kept in NVS, also over Wi-Fi): `l` (default) the processed beam,
+- What the bridge hears, and so the voice model (`stt channel [l|r|a]`, kept in NVS, also over Wi-Fi): `l`
+  (default) the processed beam,
   where the XVF3800's residual and non-linear echo suppression take Keryx's own voice out; `r` the ASR beam, as the wake
   word hears it, with no post-processing — inside the speaker Keryx's echo stays in it at about the user's level, and
   the beamformer turns to the speaker whenever the user pauses; `a` auto: L while the board plays and 1 s after (any
@@ -132,7 +133,8 @@ predecessors.
   frames up, bytes down, playback underruns.
 - The watchdog (`main.c`): without the bridge for 3 min the board saves the end of its journal in NVS and restarts
   Wi-Fi (`keryx_net_restart`); after 10 min it saves it again and restarts, and if that brought no bridge either,
-  restarts again every hour. Not while a USB host has the board (the bench, `converse.py`) or an update runs. With a
+  restarts again every hour. Not while a USB host has the board (the bench, `tools/usb_board.py`) or an update
+  runs. With a
   saved journal the board's `hello` says `"saved_log":true`, and the bridge reads it (`log saved`) into its own log as
   `board saved log: …` lines, then clears it (`log saved clear`). A saved journal of an earlier run is kept until then,
   as that one saw the trouble begin. It began when a board stayed off Wi-Fi for eight hours, until it was powered off,

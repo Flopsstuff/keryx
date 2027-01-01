@@ -1,5 +1,14 @@
 # Speech providers
 
+> **History.** These are the measurements behind the bridge's first design, a chained pipeline: one streaming
+> speech-to-text session per conversation, each utterance to Hermes, each sentence of the answer to text-to-speech.
+> That pipeline was removed from the bridge on 2027-01-01. The conversation is now held by xAI's realtime voice
+> model, which hears and speaks over one WebSocket and hands Hermes the work
+> ([bridge/README.md](../bridge/README.md#the-conversation)); of what is measured here only xAI text-to-speech is
+> still used, for what Keryx says outside a conversation (`say.sh`, announcements, the phrases recorded for a
+> conversation that cannot start), and xAI's batch speech-to-text for the wake check. The document is kept as it
+> was written.
+
 Cloud speech-to-text and text-to-speech candidates for the voice bridge between Keryx and Hermes. STT and TTS run
 as external APIs so the Raspberry Pi 5 next to Hermes is not loaded with speech models.
 
