@@ -275,9 +275,9 @@ Behaviours that span several functions and are easy to break:
   (`keryx_bridge/mcp.py`: the bridge is the client and knows nothing about any one server), and works the speaker
   itself, at once: volume, mute, a false wake, the end of the
   conversation, and the music: what is playing and what comes next (`now_playing`), the whole queue (`get_queue`),
-  pause, resume, next, previous, shuffle, repeat and seek (`music_control`), finding music (`search_music`, and the
-  user's own in `music_library`), playing what it found by its id (`play_music`), and muting the music while it goes
-  on (`mute_music`, not the microphone's mute). Its prompt
+  pause, resume, stop, next, previous, shuffle, repeat and seek (`music_control`), finding music (`search_music`, and
+  the user's own in `music_library`), playing what it found by its id (`play_music`), and muting the music while it
+  goes on (`mute_music`, not the microphone's mute). Its prompt
   (`prompts/live.md`) ends with parameters the bridge fills in: the time, the volume, the music playing, whom
   voice ID knows, and the services connected to Hermes (its MCP servers, each with a line on what it is for and
   the names of a few of its tools). They are learned over Hermes' API alone, by asking Hermes itself to list them as
@@ -338,14 +338,18 @@ Behaviours that span several functions and are easy to break:
   playlist's items, the saved tracks, and what the user played last and plays most (`recent`, `top_tracks` and
   `top_artists` of `music_library`; a provider's `recent()` and `top()`, which one that keeps no such list leaves
   out): nothing is ever ordered through the Web API) and `mpris` (any MPRIS player
-  through `busctl`: what it plays, pause, resume, next, previous). Which are on is `[music] providers` of the
+  through `busctl`: what it plays, pause, resume, stop, next, previous). Which are on is `[music] providers` of the
   settings file, in order of preference, followed without a restart (`Music.follow`); without the key, every one
   that can work on the machine. What plays the bridge tells (`Music.now_playing`: the stream linked to the sink from
   `pw-dump`, and what the provider whose stream it is says of it, also of a track paused there and of its queue: the
   next three tracks and their number go into `now_playing`, the whole of it is `Music.queue`; looked up every 5 s
   while music plays): to the voice model in its prompt and through its tool, to Hermes in "Device status", in
   `GET /keryx/status`. Orders (`Music.control`) go to whichever plays now, and playing by id to the provider whose
-  name the id starts with; one provider plays at a time. Finding (`Music.search`, `Music.library`) asks every
+  name the id starts with; one provider plays at a time. "stop" is the user being done with the music
+  (`Music.stop`): a provider that can only pause pauses (Spotify has no stop), the track it then holds paused is no
+  longer told of to anyone (`Music.done`, until music plays again or another order is given; "resume" still
+  brings it back), and the music's mute is lifted. Without it a model asked to turn the music off had only the
+  pause and the mute, and left the mute on. Finding (`Music.search`, `Music.library`) asks every
   provider that can at once, each within its own timeout, and labels the results with their provider. The music's
   mute is the board's, for any source: `music_set` with a gain nothing is heard at, back to the `gain` setting on
   unmute; not kept across a restart of the bridge.

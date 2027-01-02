@@ -125,7 +125,7 @@ or a firewall shows up right there.
 | `keryx-bridge music [duck\|attack\|release\|gain\|fade VALUE]`, `./music.sh [...]` | how music is mixed with Keryx's voice (see Music): print the five settings, or change one, at once and for good |
 | `keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N]`, `music library playlists\|saved\|items ID\|recent\|top_tracks\|top_artists`, `./music.sh [...]` | what there is to play (see Music): what the music providers that are on find, a line a result with its id first, and the user's own playlists, saved tracks and the tracks of one playlist, what they played last and what they play most; `--json` prints the answer as the bridge gives it |
 | `keryx-bridge music play\|queue ID`, `./music.sh [...]` | play what an id names on the speaker, whichever provider's it is, or add a track after what plays |
-| `keryx-bridge music pause\|resume\|next\|previous\|shuffle_on\|shuffle_off\|repeat_off\|repeat_all\|repeat_one\|mute\|unmute`, `music seek SECONDS`, `./music.sh [...]` | work what plays (the provider whose music it is), or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it |
+| `keryx-bridge music pause\|resume\|stop\|next\|previous\|shuffle_on\|shuffle_off\|repeat_off\|repeat_all\|repeat_one\|mute\|unmute`, `music seek SECONDS`, `./music.sh [...]` | work what plays (the provider whose music it is), or mute the music while it goes on (see Music); `music now` prints what plays and `music queue` every track queued after it |
 | `keryx-bridge wakes [N]`, `./wake_label.sh` | the latest wakes in the wake log (below): id, time, score, label |
 | `keryx-bridge wake-label false\|true\|none [ID]`, `./wake_label.sh false [ID]` | label a wake, the latest without an id |
 
@@ -249,7 +249,7 @@ Streamable HTTP, answered with plain JSON (`keryx_bridge/mcpserver.py`; no event
 | `console` | a line of the board's console and what it printed; the board allows only its safe set |
 | `list_wakes`, `label_wake` | the wake log: the latest wakes, and labelling one `false`, `true` or `none` (only while a [wake log](#wake-log) is kept) |
 | `search_music`, `music_library`, `play_music` | the [music](#music), as the voice model has it: what every provider that is on finds (`query`, `kinds`, `limit`), the user's own playlists and saved tracks, what they played last and what they play most (`what`), and playing what was found by its `id`, now or queued (`when`). Each only where a provider that is on can do it |
-| `music_control`, `now_playing`, `get_queue`, `mute_music`, `music_settings` | working what plays (pause, resume, next, previous, shuffle, repeat, seek), what plays now and what comes next, the music's mute, and the five settings of its mix (on a bridge that plays music) |
+| `music_control`, `now_playing`, `get_queue`, `mute_music`, `music_settings` | working what plays (pause, resume, stop, next, previous, shuffle, repeat, seek), what plays now and what comes next, the music's mute, and the five settings of its mix (on a bridge that plays music) |
 
 They are the same capabilities the voice model has as its functions, each described once
 (`keryx_bridge/capabilities.py`) and carried out by the same code as the `keryx-bridge` commands. A tool acts at
@@ -670,7 +670,7 @@ questions and orders:
 | Provider | What it is | What it can do |
 |---|---|---|
 | `spotify` | [Spotify](#spotify): its Connect receiver on this machine plays, the bridge's own read-only client of Spotify's Web API finds | search, the user's playlists and saved tracks, what they played last and play most, play and queue by id, what plays and what is paused, the queue, pause, resume, next, previous, shuffle, repeat, seek. Without a receiver on the machine it only finds |
-| `mpris` | any MPRIS player on the machine's session bus (`busctl`) | what it plays, pause, resume, next, previous |
+| `mpris` | any MPRIS player on the machine's session bus (`busctl`) | what it plays, pause, resume, stop, next, previous |
 
 Which are on is `providers` in the `[music]` table of [the settings file](#the-settings-file), in order of
 preference: `providers = ["spotify", "mpris"]`. Without the key, every provider that can work on the machine is on
@@ -690,7 +690,7 @@ what it has to answer.
 | `search_music` | `query`, `kinds` (track, album, artist, playlist) and `limit` of each kind: what every provider that can search found, each result with its provider and its id | a provider that is on can search |
 | `music_library` | `what`: the user's `playlists`, their `saved` tracks, the `items` of one playlist by its `id`, what they played last (`recent`), or what they play most (`top_tracks`, `top_artists`, over a `period` of `month`, `half_year` or `year`) | a provider that is on has a library |
 | `play_music` | plays what an `id` names, `when`: `now`, or `queue` after what plays | a provider that is on can play, or find: where nothing can play what was found (no receiver), the answer says so |
-| `music_control` | `action`: `pause`, `resume`, `next`, `previous`, `shuffle_on`, `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, or `seek` with a `position` in seconds | music plays from this machine, and a provider is on |
+| `music_control` | `action`: `pause`, `resume`, `stop`, `next`, `previous`, `shuffle_on`, `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, or `seek` with a `position` in seconds | music plays from this machine, and a provider is on |
 | `now_playing` | what plays now, as far as it is known | music plays from this machine |
 | `get_queue` | what plays and every track queued after it | a provider that is on has a queue |
 | `mute_music`, and for clients `music_settings` | the music's mute on the board, the five settings of the mix | music plays from this machine |
@@ -752,6 +752,7 @@ every device and not on this speaker alone, and at most the last 50 plays. Ten c
 | Order | What it does | Who carries it out |
 |---|---|---|
 | `./music.sh pause`, `resume` | pause what plays; resume what was paused, also after the channel has closed | Spotify's receiver over its local control (`soloist ctl pause` / `play`), or an MPRIS player (`busctl`) |
+| `./music.sh stop` | done with the music, which is more than a pause: it is stopped, the track is no longer told of as paused (to the voice model, the agent, `music now`), and the music's mute is lifted. Music that plays again, or any other order, ends that; `resume` still brings the track back | an MPRIS player's own Stop; Spotify has no stop, neither over Connect nor in its receiver, so there it is a pause that the bridge stops telling of |
 | `./music.sh next`, `previous` | the next track; the previous one, or the start of this one when there is none | the same |
 | `./music.sh shuffle_on`, `shuffle_off` | shuffle | Spotify's receiver |
 | `./music.sh repeat_one`, `repeat_all`, `repeat_off` | repeat the track, or the album or playlist that plays | Spotify's receiver (`soloist ctl repeat track` / `context` / `off`) |
@@ -797,7 +798,8 @@ gave go straight into step 2, one call each: the first with "when": "now", the o
 in a few words what plays.
 
 Pause, resume, next, previous: `mcp__keryx__music_control` {"action": "pause"} (or "resume", "next", "previous",
-"shuffle_on", "shuffle_off", "repeat_one", "repeat_all", "repeat_off"; "seek" with "position" in seconds). Queue:
+"shuffle_on", "shuffle_off", "repeat_one", "repeat_all", "repeat_off"; "seek" with "position" in seconds). When the
+user is done with the music ("выключи музыку", "хватит"): {"action": "stop"}. Queue:
 step 1, then `mcp__keryx__play_music` with "when": "queue". What plays: `mcp__keryx__now_playing`; the queue:
 `mcp__keryx__get_queue`.
 
@@ -951,7 +953,7 @@ On the bridge's port, with the board's token, `Authorization: Bearer <KERYX_BRID
 - `GET /keryx/music-settings` — `{"duck": 4, "attack": 30, "release": 400, "gain": -6, "fade": 200,
   "muted": false}`, how music is mixed with the voice (see Music); `POST /keryx/music-settings` with any of the five
   settings changes them at once and for good, and answers the same way
-- `POST /keryx/music-control` with `{"action": "pause"}` (or `resume`, `next`, `previous`, `shuffle_on`,
+- `POST /keryx/music-control` with `{"action": "pause"}` (or `resume`, `stop`, `next`, `previous`, `shuffle_on`,
   `shuffle_off`, `repeat_one`, `repeat_all`, `repeat_off`, `mute`, `unmute`), `{"action": "seek", "value": 90}`
   (seconds), or `{"action": "play", "id": "spotify:album:…"}` (or `queue`; the id as a search or the library gave
   it, `"uri"` is taken too) — an order to what plays, or the music's mute; answers with what came of it, 409 with

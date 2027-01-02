@@ -63,7 +63,9 @@ SEEK = "seek"  # move within the track
 REPEAT = "repeat"  # repeat the track, or the album or playlist
 SHUFFLE = "shuffle"
 ABILITIES = (SEARCH, LIBRARY, PLAY, QUEUE, PAUSED, SEEK, REPEAT, SHUFFLE)
-ORDERS = ("pause", "resume", "next", "previous")  # what control() takes from every provider
+# what control() takes from every provider. "stop" is the user being done with the music: a provider that can
+# only pause pauses, and the music module then no longer tells of what is held paused (Music.stop)
+ORDERS = ("pause", "resume", "stop", "next", "previous")
 # and the orders only some take, with the ability each needs; "seek" comes with a value, the position in seconds
 NEEDS = {"shuffle_on": SHUFFLE, "shuffle_off": SHUFFLE, "repeat_off": REPEAT, "repeat_all": REPEAT,
          "repeat_one": REPEAT, "seek": SEEK}

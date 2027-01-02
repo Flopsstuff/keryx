@@ -163,6 +163,8 @@ class Spotify(Provider):
         the receiver is asked before, for whether there is anything to do, and after, for what it did."""
         before = await self.now() or {}
         can, status = before.get("can") or [], before.get("status")
+        if action == "stop":
+            action = "pause"  # Spotify has no stop, and neither has its receiver: the music module forgets the rest
         if action == "queue":
             if await output(self.receiver, "ctl", "add-to-queue", uri) is None:
                 return {"error": "Spotify's receiver did not take it"}
