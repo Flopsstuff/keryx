@@ -17,7 +17,7 @@ import json
 from . import Provider, named, output, settled
 
 MPRIS = "org.mpris.MediaPlayer2"
-CALLS = {"pause": "Pause", "resume": "Play", "next": "Next", "previous": "Previous"}
+CALLS = {"pause": "Pause", "resume": "Play", "stop": "Stop", "next": "Next", "previous": "Previous"}
 
 
 def plain(value):
@@ -106,7 +106,7 @@ class Mpris(Provider):
         if await output("busctl", "--user", "call", bus, "/org/mpris/MediaPlayer2", MPRIS + ".Player",
                         CALLS[action]) is None:
             return {"error": "the player did not take it"}
-        wanted = {"pause": ("paused", "stopped"), "resume": ("playing",)}.get(action)
+        wanted = {"pause": ("paused", "stopped"), "stop": ("stopped", "paused"), "resume": ("playing",)}.get(action)
 
         async def look():
             return next((p for p in await players() if p.get("bus") == bus), None)

@@ -23,6 +23,8 @@
                                  answers, ms of fade in and out
   keryx-bridge music pause|resume|next|previous|shuffle_on|shuffle_off|repeat_off|repeat_all|repeat_one|mute|unmute
                                  an order to what plays, or the music's own mute (it goes on, unheard)
+  keryx-bridge music stop        done with the music: stopped (paused, where that is all a player can do), no
+                                 longer told of as paused, and its mute lifted; `resume` still brings it back
   keryx-bridge music seek SECONDS   move to a position in the track that plays (90, or 1:30)
   keryx-bridge music search WORDS… [--kinds track,album,artist,playlist] [--limit N] [--json]   what the music
                                  providers that are on find, each result with its id (tracks without --kinds)

@@ -598,19 +598,21 @@ CAPABILITIES = [
                           "when": "now to play it at once, in place of what plays; queue to add a track after what "
                                   "plays."}),
     Capability("music_control",
-               "Work the music the speaker is playing, at once: pause it, resume what was paused, skip to the next "
-               "track or go back to the previous one, turn shuffle on or off, repeat the track or the whole album or "
-               "playlist, move to a position in the track. The answer says what came of it and which track it is now.",
+               "Work the music the speaker is playing, at once: pause it, resume what was paused, stop it when the "
+               "user is done with it, skip to the next track or go back to the previous one, turn shuffle on or "
+               "off, repeat the track or the whole album or playlist, move to a position in the track. The answer "
+               "says what came of it and which track it is now.",
                music_control, voice=True, outside=True, pattern=SLOW, available=works_music,
-               arguments={"action": "One of: pause, resume, next, previous, shuffle_on, shuffle_off, repeat_one (this "
-                                    "track again and again), repeat_all (the album or playlist), repeat_off, seek.",
+               arguments={"action": "One of: pause, resume, stop (the music is over: nothing stays paused), next, "
+                                    "previous, shuffle_on, shuffle_off, repeat_one (this track again and again), "
+                                    "repeat_all (the album or playlist), repeat_off, seek.",
                           "position": Argument("Only with seek: where in the track to go, in seconds from its start "
                                                "(90), or as 1:30. now_playing tells where it is now.",
                                                required=False)}),
     Capability("mute_music",
                "Silence the music without stopping it: it goes on playing, unheard, until it is unmuted, and your own "
-               "voice is not affected. For \"выключи звук музыки\", \"приглуши совсем\"; not for pausing "
-               "(music_control), and not the microphone (mute_microphone, which stops the speaker listening).",
+               "voice is not affected. For \"выключи звук музыки\", \"приглуши совсем\"; not for pausing or "
+               "stopping (music_control), and not the microphone (mute_microphone, which stops the speaker listening).",
                mute_music, voice=True, outside=True, pattern=SLOW, available=has_music,
                arguments={"mute": "on to silence the music, off to bring it back."}),
     Capability("music_settings",

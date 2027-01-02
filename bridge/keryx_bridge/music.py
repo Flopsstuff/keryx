@@ -89,8 +89,9 @@ PAUSED_EVERY_S = 10  # and what they say of music that is paused
 NAMELESS = ("", "-", "playback", "audiostream", "audio stream", "audio-src", "output")  # media.name that says nothing
 MUTED_DB = -120.0  # the level the board gets while the music is muted: not heard
 # what Music.control takes: for the music tools, <path>/music-control and `keryx-bridge music`
-ACTIONS = ("pause", "resume", "next", "previous", "shuffle_on", "shuffle_off", "play", "queue", "mute", "unmute",
-           "repeat_off", "repeat_all", "repeat_one", "seek")
+ACTIONS = ("pause", "resume", "stop", "next", "previous", "shuffle_on", "shuffle_off", "play", "queue", "mute",
+           "unmute", "repeat_off", "repeat_all", "repeat_one", "seek")
+STOPPED = ("paused", "already paused", "stopped")  # a provider's words for "nothing of it sounds any more"
 WITH_URI = ("play", "queue")  # these come with the id of what to play; "seek" with a value, the position in seconds
 QUEUE_MAX = 30  # how many upcoming tracks the queue is told to: beyond it only that there are more
 NEXT_TOLD = 3  # and how many of them now_playing and the prompt's line name
@@ -261,6 +262,9 @@ class Music:
         self.holder = None  # the provider whose music plays or is paused, when it tells of it: it may have a queue
         self.http = None  # the session the providers search with, made when first needed: close()
         self.muted = False  # the music is muted on the board (MUTED_DB): until unmuted, or the bridge restarts
+        # after "stop": [the provider's name, the track it still holds paused], which is no longer told of; the
+        # track is filled in when it is first seen there. Until music plays again, or another order is given
+        self.done = None
         self.on, self.said = [], None  # the providers that are on, and what the settings file said when they were made
         self.follow()
 
@@ -516,6 +520,8 @@ class Music:
         try:
             if action in ("mute", "unmute"):
                 return await self.mute(action == "mute")
+            if action != "stop":
+                self.done = None  # an order to the music: the user is not done with it after all
             if action in WITH_URI:
                 provider, wanted, wrong = self.addressed(uri)
                 if provider is None:
@@ -529,8 +535,12 @@ class Music:
                         answer |= await self.mute(False)  # asked for music: it is to be heard
             elif action in ORDERS or action in NEEDS:
                 provider, whose = await self.source()
-                if provider is not None:
+                if provider is not None and action == "stop":
+                    answer = await self.stop(provider, whose)
+                elif provider is not None:
                     answer = await provider.control(action, value, whose)
+                elif action == "stop" and not whose and self.muted:
+                    answer = {"status": "nothing is playing"} | await self.mute(False)  # done with it all the same
                 else:
                     answer = {"error": f"what plays comes from {whose}, which cannot be worked from here"} if whose \
                         else {"status": "nothing is playing, and nothing is paused"}
@@ -546,6 +556,32 @@ class Music:
         except Exception as e:  # noqa: BLE001 - whoever asked hears that it did not work
             log(f"music: {action} failed ({type(e).__name__}: {e})")
             return {"error": str(e)[:200] or e.__class__.__name__}
+
+    async def stop(self, provider, whose):
+        """The user is done with the music, which is more than a pause: what plays is stopped, by a provider that
+        can only pause (Spotify) as a pause; the track it then holds paused is no longer told of, to the voice
+        model, the agent or anyone (`done`: until music plays again or another order is given; "resume" still
+        brings it back); and the music's mute is lifted, since it would silence whatever plays next."""
+        answer = await provider.control("stop", None, whose)
+        if "error" in answer and provider.name == "mpris":
+            answer = await provider.control("pause", None, whose)  # a player without Stop
+        if answer.get("status") in STOPPED:
+            answer = answer | {"status": "stopped"}
+            self.done = [provider.name, None]
+        if "error" not in answer and answer.get("status") != "playing" and self.muted:
+            answer |= await self.mute(False)
+        return answer
+
+    def over(self, provider, track):
+        """Whether `track`, which `provider` holds paused, is the one the user was done with: not to be told of."""
+        if self.done is None or self.done[0] != provider.name:
+            return False
+        key = track.get("uri") or (track.get("title"), track.get("artist"))
+        if self.done[1] is None:
+            self.done[1] = key
+        if self.done[1] != key:
+            self.done = None  # another track is paused there now: somebody chose it since
+        return self.done is not None
 
     def actions(self):
         """Of ACTIONS, the ones that can come to something with the providers that are on: for whoever offers
@@ -799,6 +835,8 @@ class Music:
             track = track or {}
             if track.get("status") == "paused" and bool(track.get("active", True)):
                 self.holder = provider
+                if self.over(provider, track):
+                    return {"playing": False}
                 return {"playing": False, "paused": True, "app": provider.label, "provider": provider.name} \
                     | {k: v for k, v in track.items() if k not in PRIVATE} | ahead(tracks)
         self.holder = None
@@ -806,6 +844,7 @@ class Music:
 
     async def of_stream(self):
         """Music sounds: whose stream it is and what that provider says of it; None to let the last answer stand."""
+        done = self.done  # as it is before the asking: a "stop" given meanwhile is not undone by what was heard before
         streams = linked(await output("pw-dump"), self.sink)
         stream = streams[0] if streams else {}
         provider, whose = await self.owner(stream)
@@ -822,7 +861,11 @@ class Music:
             | {k: v for k, v in (held or {}).items() if k not in PRIVATE} | ahead(tracks)
         if provider is not None and PAUSED in provider.can and (held or {}).get("status") == "paused":
             # paused a moment ago: its last sound has not faded from audible() yet
+            if self.over(provider, held):
+                return {"playing": False}
             info = {"playing": False, "paused": True} | {k: v for k, v in info.items() if k != "playing"}
+        elif (provider is not None or stream) and self.done is done:
+            self.done = None  # music plays again
         if info.get("title"):
             info.pop("file", None)
             info.pop("stream", None)

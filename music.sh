@@ -18,6 +18,7 @@
 #   ./music.sh queue <ID>                          add a track after what plays
 # And what plays itself:
 #   ./music.sh pause | resume | next | previous | shuffle_on | shuffle_off
+#   ./music.sh stop                        done with the music: stopped, and no longer told of as paused
 #   ./music.sh repeat_one | repeat_all | repeat_off    repeat the track, or the album or playlist
 #   ./music.sh seek 90                     move to a position in the track, in seconds (or 1:30)
 #   ./music.sh mute | unmute               the music goes on, unheard (Keryx's voice is not affected)
