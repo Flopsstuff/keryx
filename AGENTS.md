@@ -286,8 +286,10 @@ Behaviours that span several functions and are easy to break:
   its answer it finishes that one and answers the change after it, and the speaker says both. When the change is
   not taken (no `run_steer` in Hermes' `/capabilities`, a refusal, a run that has not started yet) the request is
   dropped and a new one carries the change; one that is over by then gets the change as a new task, and one the
-  user has dropped meanwhile gets nothing. A run that stops to have a person approve something cannot be answered
-  from a speaker: it is stopped and the request fails, with what was asked for in the log;
+  user has dropped meanwhile gets nothing. Changes are handed over one at a time, in the order they were said, and
+  a request that a change replaced is still the same task to the change after it (`carried`): only what the user
+  does ends a change. A run that stops to have a person approve something cannot be answered from a speaker: it is
+  stopped and the request fails, with what was asked for in the log;
 - the model talks by itself and hands work to the agent with `ask_agent` / `steer_agent` / `cancel_agent` (Hermes
   gets `prompts/live-agent.md` as its system prompt), looks up simple current facts with xAI's own `web_search` (run
   by xAI, no event tells of it), calls the tools of the MCP servers of the settings file itself

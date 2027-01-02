@@ -192,6 +192,8 @@ class LiveConversation:
         self.owed = False  # the model called a tool without a word: it gets a turn to say what it is doing
         self.forcing = False  # the response we asked for last says a text of ours
         self.request = None  # the agent's request under way (`task` is the conversation's own, set by the Assistant)
+        self.handing = asyncio.Lock()  # changes go to the agent one at a time, in the order they were said
+        self.carried = {}  # a request a change replaced -> the one that carries the task on with the change
         self.calling = 0  # calls of MCP tools under way
         self.asked = 0  # requests handed to the agent in this conversation
         self.relayed = set()  # ids of the speech items that are the agent's answer, not the model's own words
@@ -803,45 +805,55 @@ class LiveConversation:
     def steer(self, change):
         """The user changed the task under way: the change goes to the request the agent is working on
         (`hand_over`). Not waited for: the model has its answer at once."""
-        self.spawn(self.hand_over(change, self.request, self.asked))
+        self.spawn(self.hand_over(change, self.request, self.heard))
 
-    async def hand_over(self, change, request, number):
-        """Hands a change to the agent for its request under way (`request`, the conversation's `number`th). An
-        agent that takes it goes on with what it has done, and the answer that comes is the answer to the task as
-        changed: nothing is dropped and nothing starts. For one that does not (it has no such thing, it refused)
-        the request is dropped and a new one carries the change. With the change the agent is told who said it, as
-        with a request, and nothing else: it has the talk so far from the request, and the notes wait for the next
-        one."""
-        heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the change
-        if self.request is not request or self.ending:
-            # finding out who spoke took a moment, and the user has cancelled or cut in meanwhile, asked for a new
-            # session or ended the conversation. The agent hands a change to whatever request it has under way,
-            # which is no longer this one: the change would go to a task it was never meant for
-            log(f"request {number} is no longer wanted: the change is not handed to the agent: {change!r}", self)
-            return
-        try:
-            took = await self.app.steer_agent(f"{heard.text} {change}" if heard else change, self)
-        except Exception as e:  # noqa: BLE001 - the change is not lost: it goes the way of one that was not taken
-            log(f"ERROR handing a change to the agent: {type(e).__name__}: {e}", self)
-            traceback.print_exc()
-            took = False
-        if took:
-            log(f"the change went to request {number} under way: {change!r}", self)
-        elif self.request is not request or self.ending:
-            # handing it over took a moment, and the user has cancelled or cut in meanwhile, asked for a new
-            # session or ended the conversation: the task the change was for is no longer wanted
-            log(f"the agent did not take the change, and request {number} is no longer wanted: the change is left "
-                f"at that: {change!r}", self)
-        elif request.done():
-            # it finished by itself meanwhile, and its answer may still be waiting to be said: as in steer_agent
-            # when it finds no task, what the user adds is the next one
-            log(f"the agent did not take the change, and request {number} is over: the change is taken as a new "
-                "task", self)
-            self.delegate(change)
-        else:
-            log(f"the agent did not take the change to request {number}: it is asked anew", self)
-            self.drop_task("the user changed it")
-            self.delegate(change, changed=True)
+    async def hand_over(self, change, request, voice):
+        """Hands a change to the agent for its request under way (`request`, as it was when the change was said;
+        `voice`, the voice ID of the utterance that led to it). An agent that takes it goes on with what it has
+        done, and the answer that comes is the answer to the task as changed: nothing is dropped and nothing
+        starts. For one that does not (it has no such thing, it refused) the request is dropped and a new one
+        carries the change. With the change the agent is told who said it, as with a request, and nothing else: it
+        has the talk so far from the request, and the notes wait for the next one.
+
+        Changes are handed over one at a time, in the order they were said: of two said in one breath that the
+        agent does not take, the first replaces the request, and the second is for the task all the same, which
+        the request that replaced it now carries (`carried`). Only what the user did meanwhile ends a change: a
+        cancel, cutting in, a new session, the end of the conversation."""
+        async with self.handing:
+            heard = await self.app.voice_tag(voice, self)  # who said the utterance that led to the change
+            while request in self.carried:  # an earlier change was not taken: the task goes on as another request
+                request = self.carried[request]
+            if self.request is not request or self.ending:
+                # the change waited a moment, for the one before it and to find out who spoke, and the user has
+                # cancelled or cut in meanwhile, asked for a new session or ended the conversation. The agent
+                # hands a change to whatever request it has under way, which is no longer this task's: the change
+                # would go to a task it was never meant for
+                log(f"the task is no longer wanted: the change is not handed to the agent: {change!r}", self)
+                return
+            try:
+                took = await self.app.steer_agent(f"{heard.text} {change}" if heard else change, self)
+            except Exception as e:  # noqa: BLE001 - the change is not lost: it goes the way of one not taken
+                log(f"ERROR handing a change to the agent: {type(e).__name__}: {e}", self)
+                traceback.print_exc()
+                took = False
+            if took:
+                log(f"the change went to request {self.asked} under way: {change!r}", self)
+                return
+            if self.request is not request or self.ending:  # dropped while the agent was asked: as above
+                log(f"the agent did not take the change, and the task is no longer wanted: the change is left at "
+                    f"that: {change!r}", self)
+                return
+            if request.done():
+                # it finished by itself meanwhile, and its answer may still be waiting to be said: as in
+                # steer_agent when it finds no task, what the user adds is the next one
+                log(f"the agent did not take the change, and request {self.asked} is over: the change is taken as "
+                    "a new task", self)
+                self.delegate(change)
+            else:
+                log(f"the agent did not take the change to request {self.asked}: it is asked anew", self)
+                self.drop_task("the user changed it")
+                self.delegate(change, changed=True)
+            self.carried[request] = self.request  # a change said before this one was over is for this task too
 
     def context(self):
         """The latest of what was said aloud: the request the agent gets is the model's restatement, and the agent's
