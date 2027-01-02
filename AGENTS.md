@@ -9,8 +9,8 @@ Keryx is a voice interface to the [Hermes agent](https://github.com/NousResearch
 Seeed reSpeaker Flex (XMOS XVF3800 mic-array DSP) runs the "Hey Keryx" wake word on the device, then streams the
 microphone over Wi-Fi to a **voice bridge**; the bridge gives the conversation to xAI's realtime voice model, which
 talks by itself and hands work to an agent, and streams the model's speech back to the board. The agent is an
-extension of the bridge, and Hermes, reached through its OpenAI-compatible API, is the one there is; without an
-agent the speaker still talks, searches, and works its own controls, MCP servers and music.
+extension of the bridge, and Hermes, reached through its API server, is the one there is; without an agent the
+speaker still talks, searches, and works its own controls, MCP servers and music.
 
 | Path | What |
 |---|---|
@@ -162,18 +162,23 @@ kind of board (`tools/usb_board.py`, the board on USB, and `tools/fake_board.py`
 The agent is an extension behind an interface (`keryx_bridge/agents/`: `Agent` in `__init__.py`, whose docstring
 is the contract, and `hermes.py`, the one implementation). The core (`voice.py`, `live.py`, `capabilities.py`,
 `server.py`, `cli.py`) says "the agent" and "session" and knows nothing of Hermes; everything that is Hermes' own
-is in `agents/hermes.py`: `HERMES_URL` and `HERMES_API_KEY`, `GET /models`, the request to `/chat/completions` with
-its headers, Hermes moving a session on, its stream's events, its system prompt (`prompts/live-agent.md`) and how
-the speaker's state goes into it, and its options (`--hermes`, `--hermes-timeout`, `--session-key`,
-`--live-agent-prompt`). What the core needs of an agent:
+is in `agents/hermes.py`: `HERMES_URL` and `HERMES_API_KEY`, `GET /models` and `GET /capabilities`, a request as a
+run of its runs API (`POST /runs` with its header, the run's events, its steer and its stop), its system prompt
+(`prompts/live-agent.md`) and how the speaker's state goes into it, and its options (`--hermes`,
+`--hermes-timeout`, `--session-key`, `--live-agent-prompt`). What the core needs of an agent:
 - whether it can be reached, without holding anything up: `Agent.watch()` runs beside the bridge, which serves the
   board at once whether the agent answers or not, and goes on asking while it does not (every 2 s; every 30 s when
-  the answer shows a wrong key or address, `wrong`). A request made meanwhile is tried all the same and fails as any
-  failed request does, with a spoken «Не получилось: агент не ответил». Nothing exits over the agent any more;
+  the answer shows a wrong key or address, or a Hermes without the runs API, `wrong`). A request made meanwhile is
+  tried all the same and fails as any failed request does, with a spoken «Не получилось: агент не ответил». Nothing
+  exits over the agent any more;
 - one request, `ask(text, session, notes, status, exchange, conversation, moved)`: an async generator of text, and
   closing it drops the request. `Assistant.ask_agent()` hands over the notes gathered since the last request and
   the speaker's state (`Assistant.status()`: "key: value" lines, the ones that change least first, the time last);
-  the agent decides where they go. An agent that moves the session on says so at once (`moved`);
+  the agent decides where they go. An agent that moves the session on says so at once (`moved`; Hermes keeps a
+  session under the id it was given, and never does);
+- a change to the request under way, `steer(text, conversation)`: True when the agent took it, and the answer that
+  is coming is then the answer to the request as changed; False when it did not (no request under way, an agent
+  that has no such thing, a refusal), and the core then drops the request and asks anew. It never raises;
 - `new_session()`, `services()` (lines for the voice model's prompt, from what is kept: never asked for when a
   conversation starts) and `collect()` (the asking), `name` and `label`.
 The session (its id, when it was last active, the kept phrases) and the notes are the core's and exist without an
@@ -260,8 +265,9 @@ Behaviours that span several functions and are easy to break:
   while a wake waits; `keryx-bridge phrases`), or plays the board's "end" sound while that phrase is not recorded,
   and the conversation is over. The reason goes to the log in full, but never as an exception's repr: that of a
   refused WebSocket handshake has the request's headers, with the client secret or the API key;
-- the bridge keeps no chat history for Hermes: each request carries only the new request with
-  `X-Hermes-Session-Id`, and Hermes loads the history from that session. The session outlives conversations — a wake
+- the bridge keeps no chat history for Hermes: each request carries only the new request with the session's id
+  (the run's `session_id`), and Hermes loads the history from that session, which it keeps under that id when it
+  compresses it. The session outlives conversations — a wake
   word within `--session-timeout` (`KERYX_SESSION_TIMEOUT`, 30m) of the last phrase said or heard continues it; the
   wake word alone does not count — and survives restarts
   (`~/.local/state/keryx/session.json`). Interruptions and `say.sh` reach Hermes as bracketed notes before the next
@@ -269,6 +275,21 @@ Behaviours that span several functions and are easy to break:
   answer is said were tuned on a real speaker: a change to `agents/hermes.py` or to the code around a request is
   checked by recording the requests of the same scripted conversation before and after (a stand-in for Hermes' API
   on localhost) and comparing them byte for byte;
+- a request to Hermes is a run (`POST /runs`, then `GET /runs/{id}/events`), and a run goes on at Hermes whether
+  anyone reads its events or not. So a request that is dropped (`cancel_agent`, the user cutting in on the agent's
+  answer, a stop phrase, a new session, the end of the conversation, an error on the way) is stopped in so many
+  words, `POST /runs/{id}/stop`, by a task nobody waits for (`Hermes.stop`); a bridge that is killed in the middle
+  of a request stops nothing, and the run finishes by itself. `steer_agent` does not drop the request: the change
+  goes to the run under way (`LiveConversation.steer` and `hand_over`, `Assistant.steer_agent`, `Agent.steer`,
+  `POST /runs/{id}/steer`) as the voice ID tag and the change alone, without the spoken conversation or the notes,
+  and Hermes takes it in at its next tool call and goes on with the work it has done. When it is already writing
+  its answer it finishes that one and answers the change after it, and the speaker says both. When the change is
+  not taken (no `run_steer` in Hermes' `/capabilities`, a refusal, a run that has not started yet) the request is
+  dropped and a new one carries the change; one that is over by then gets the change as a new task, and one the
+  user has dropped meanwhile gets nothing. Changes are handed over one at a time, in the order they were said, and
+  a request that a change replaced is still the same task to the change after it (`carried`): only what the user
+  does ends a change. A run that stops to have a person approve something cannot be answered from a speaker: it is
+  stopped and the request fails, with what was asked for in the log;
 - the model talks by itself and hands work to the agent with `ask_agent` / `steer_agent` / `cancel_agent` (Hermes
   gets `prompts/live-agent.md` as its system prompt), looks up simple current facts with xAI's own `web_search` (run
   by xAI, no event tells of it), calls the tools of the MCP servers of the settings file itself
@@ -387,10 +408,14 @@ Behaviours that span several functions and are easy to break:
   /keryx/mcp`: the bridge's own MCP server (above), which is what agents use; Hermes labels a false wake with its
   `label_wake` tool when told, as the prompt asks.
 
-Hermes is reached only through its API server (`GET /v1/models`, and `/v1/chat/completions`, streamed, with
-`hermes.tool.progress` events); per-request options go in `model_options`. No command of Hermes' is run, no file of
-its is read and no path on its disk is known, so the bridge and Hermes may be on different machines. Latency is
-dominated by Hermes' agent loop, not by the audio path — the timing lines in the logs show each step.
+Hermes is reached only through its API server: `GET /v1/models` and `/v1/capabilities` to see that it is there and
+what it can do (one without the runs API is reported as a wrong setting); its runs API for a request, `POST /v1/runs`
+(`input`, `session_id`, `instructions` and no `model`, which Hermes would take for an order to answer with another
+one; the header `X-Hermes-Session-Key`), the run's events as a stream (`message.delta`, `tool.started` /
+`tool.completed`, `run.completed` …), its `/steer` and `/stop`; and `/v1/chat/completions`, streamed, for the
+bridge's own question about Hermes' services. No command of Hermes' is run, no file of its is read and no path on
+its disk is known, so the bridge and Hermes may be on different machines. Latency is dominated by Hermes' agent
+loop, not by the audio path — the timing lines in the logs show each step.
 
 ## Conventions
 

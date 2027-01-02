@@ -35,6 +35,9 @@ What the core needs of an agent is the class below. An agent:
   Its prompt is its own business, and so is where the notes and the state go in it. What it does meanwhile (its own
   tools) goes to the log. Closing the stream drops the request. An agent that moves a session on by itself says so
   at once (`moved`), and the core follows;
+- may take a change to the request under way without starting over (`steer()`): it says whether it took it, and
+  then the answer that is coming is the answer to the request as changed. One that cannot, or does not this time,
+  says no, and the core drops the request and asks anew;
 - is told of a new session (`new_session()`), in case it has anything to open or to forget for one;
 - says what it can do, as a few lines for the voice model's prompt (`services()`), from what it keeps: never by
   asking anything when a conversation starts. `collect()` is the asking, done when nothing is kept yet and when a
@@ -133,6 +136,13 @@ class Agent:
         to another id. Closing the generator drops the request. Raises when the agent does not answer or answers
         with an error; whoever asked says so."""
         raise NotImplementedError
+
+    async def steer(self, text, conversation=None):
+        """Hands a change to the request under way (the one `ask()` is giving the answer of), for an agent that can
+        take one without starting over: True when the agent took it, and then the answer that is coming is the answer
+        to the request as changed. False when it cannot (no request under way, the agent has no such thing, it
+        refused): then the core drops the request and asks anew. Never raises."""
+        return False
 
     def new_session(self, session):
         """The core has started a new session under this id: for an agent that has to open one, or to forget."""
