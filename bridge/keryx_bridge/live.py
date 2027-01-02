@@ -812,8 +812,14 @@ class LiveConversation:
         the request is dropped and a new one carries the change. With the change the agent is told who said it, as
         with a request, and nothing else: it has the talk so far from the request, and the notes wait for the next
         one."""
+        heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the change
+        if self.request is not request or self.ending:
+            # finding out who spoke took a moment, and the user has cancelled or cut in meanwhile, asked for a new
+            # session or ended the conversation. The agent hands a change to whatever request it has under way,
+            # which is no longer this one: the change would go to a task it was never meant for
+            log(f"request {number} is no longer wanted: the change is not handed to the agent: {change!r}", self)
+            return
         try:
-            heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the change
             took = await self.app.steer_agent(f"{heard.text} {change}" if heard else change, self)
         except Exception as e:  # noqa: BLE001 - the change is not lost: it goes the way of one that was not taken
             log(f"ERROR handing a change to the agent: {type(e).__name__}: {e}", self)
