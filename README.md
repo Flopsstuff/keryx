@@ -44,8 +44,8 @@ The first Keryx, built into an Edifier R1100 speaker ([how](docs/assembly.md)):
   talks, answers small talk and simple questions itself in about half a second, and works the speaker (the volume,
   the music, the microphone) without a round trip.
 - **Hermes does the thinking.** What needs an action, your data or memory the voice model hands to Hermes through
-  its OpenAI-compatible API, with all its tools, memory and skills; the answers are short and written for the ear,
-  and said word for word.
+  its API server, with all its tools, memory and skills; the answers are short and written for the ear, and said
+  word for word.
 - **It knows who is talking.** Optionally, the bridge recognizes the household's voices and puts who is speaking,
   and how sure it is, in front of every request (`[voice: Alex 0.97]`, or `unknown` for a guest), so Hermes can
   answer each of them personally. The voice profiles come from a few minutes of each person talking through the

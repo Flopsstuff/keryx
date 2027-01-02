@@ -1,19 +1,33 @@
 """Hermes (github.com/NousResearch/hermes-agent) as the speaker's agent, over its API server and nothing else of it.
 
-The bridge and Hermes may run on different machines, so the one thing of Hermes' that is used here is its
-OpenAI-compatible HTTP API (HERMES_URL, HERMES_API_KEY): `GET /models` to see that it is there, and
-`POST /chat/completions`, streamed, for a request. No command of Hermes', no file of its, no path on its disk. (The
-other way round Hermes reaches the speaker through the bridge's own MCP server, mcpserver.py.)
+The bridge and Hermes may run on different machines, so the one thing of Hermes' that is used here is its HTTP API
+(HERMES_URL, HERMES_API_KEY): `GET /models` and `GET /capabilities` to see that it is there and what it can do; its
+runs API for a request, `POST /runs`, which answers with the run's id, and `GET /runs/{id}/events`, the run's
+events as a stream; and `POST /chat/completions`, streamed, for the bridge's own question (below). No command of
+Hermes', no file of its, no path on its disk. (The other way round Hermes reaches the speaker through the bridge's
+own MCP server, mcpserver.py.)
 
-A request carries only what is new: Hermes keeps the history itself, under the session id the core gives
-(`X-Hermes-Session-Id`), and its long-term memory for the voice channel under `X-Hermes-Session-Key`
-(KERYX_HERMES_SESSION_KEY). When Hermes compresses a session it moves it on to another id and answers with that one:
-the core is told at once and follows. The system prompt is the file written for the division of labour with the
-voice model (prompts/live-agent.md, or KERYX_LIVE_AGENT_PROMPT_PATH), which Hermes layers on top of its own, and it
-ends with a "Device status" section: the speaker's state as the core hands it over, appended line by line, the date
-and time last, so that the rest stays the same from one request to the next. The notes go in front of the request
-in the user's message. In the stream, `hermes.tool.progress` events tell what Hermes is doing and go to the log; the
-text is handed on as it comes.
+A request carries only what is new: Hermes keeps the history itself, under the session id the core gives (the run's
+`session_id`), and its long-term memory for the voice channel under `X-Hermes-Session-Key`
+(KERYX_HERMES_SESSION_KEY). The id stays good for as long as the core keeps it: Hermes compresses a session under
+the id it was given, so `moved` is never called on this route. The system prompt (the run's `instructions`) is the
+file written for the division of labour with the voice model (prompts/live-agent.md, or
+KERYX_LIVE_AGENT_PROMPT_PATH), which Hermes layers on top of its own, and it ends with a "Device status" section:
+the speaker's state as the core hands it over, appended line by line, the date and time last, so that the rest stays
+the same from one request to the next. The notes go in front of the request in the run's `input`. In the stream,
+`message.delta` events are the answer's text, handed on as it comes; `tool.started` and `tool.completed` tell what
+Hermes is doing and go to the log.
+
+A run goes on at Hermes whether anyone reads its events or not. So a request that is dropped (its stream closed, the
+task reading it cancelled, an error on the way) is stopped in so many words, `POST /runs/{id}/stop`, by a task of
+its own that whoever dropped the request does not wait for. A change to the request under way goes to its run
+(`steer()`, `POST /runs/{id}/steer`): Hermes takes it in at its next tool call and answers the request as changed.
+When it is already writing its answer it finishes that one and answers the change after it, in the same stream; and
+a change it did not get to at all comes back with the run's last event (`pending_steer`) and is asked as one more
+run in the same session, its answer following the first. A Hermes without the steer (`run_steer` in its
+/capabilities) works all the same: the core then drops the request and asks anew. A run that stops to have a person
+approve something cannot be answered from a speaker: it is stopped and the request fails, with what was asked for
+in the log.
 
 What services Hermes has (its MCP servers) the voice model is told in its prompt, so that it knows a service when
 the user names one and hands the request over. They are learned by asking Hermes itself: one request, in a session
@@ -43,6 +57,11 @@ OWN = "keryx"  # the bridge's own MCP server, as Hermes has it: not a service th
 SERVICES_WAIT = 180  # s Hermes gets to list its services
 SERVICE_TOOLS = 8  # names of a service's tools that go into the prompt
 SERVICE_CHARS = 240  # of a service's description
+RUNS = ("run_submission", "run_events_sse", "run_stop")  # of /capabilities: what a request takes
+SHORT_WAIT = 10  # s for the short requests: /capabilities, a run's start, a steer, a stop
+# the run is over with one of these; nothing comes after it
+ENDS = ("run.completed", "run.failed", "run.cancelled", "run.interrupted")
+ENVELOPE = ("event", "run_id", "timestamp", "seq")  # of every event: not what it tells
 
 LIST = """You are asked by the voice bridge of the home speaker, not by a person: nothing you answer is said aloud.
 The speaker's voice model needs to know which services are connected to you, so that it hands you the right requests.
@@ -109,7 +128,10 @@ class Hermes(Agent):
         self.url = args.hermes
         key = env("HERMES_API_KEY", "")
         self.headers = {"Authorization": f"Bearer {key}"} if key else {}
-        self.model = None  # what Hermes calls itself in /models: every request names it
+        self.model = None  # what Hermes calls itself in /models; None until it has answered as it should
+        self.steers = False  # whether it takes a change to a run under way (/capabilities)
+        self.run = None  # the id of the run ask() is giving the answer of
+        self.stopping = set()  # the tasks that stop dropped runs, held until they are done
         self.took = 0.0  # s the last /models took
         self.prompt_path = pathlib.Path(args.live_agent_prompt).expanduser()
         if not self.prompt_path.is_file():
@@ -119,7 +141,9 @@ class Hermes(Agent):
         self.collecting = None  # the asking under way in the background
 
     def described(self):
-        return f"Hermes at {self.url}, model {self.model!r} ({self.took * 1000:.0f} ms)"
+        steer = "takes a change to a request under way" if self.steers else \
+            "has no steer: a change to a request under way drops it and asks anew"
+        return f"Hermes at {self.url}, model {self.model!r} ({self.took * 1000:.0f} ms), {steer}"
 
     def check(self):
         try:
@@ -156,12 +180,33 @@ class Hermes(Agent):
         try:
             if status != 200:
                 raise ValueError(f"HTTP {status}")
-            self.model = json.loads(body)["data"][0]["id"]
+            model = json.loads(body)["data"][0]["id"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             return self.away(True, f"{self.url}/models does not answer as Hermes' API server does ({e}): HERMES_URL "
                              f"in {where} has to be its address with the /v1 at the end (http://<host>:8642/v1, or "
                              "…/p/<profile>/v1 for another profile of it)")
-        self.took = time.monotonic() - t0
+        took = time.monotonic() - t0
+        # what this Hermes can do: a request is a run, and a change to one under way a steer where it has that
+        try:
+            async with self.http.get(f"{self.url}/capabilities", headers=self.headers,
+                                     timeout=aiohttp.ClientTimeout(total=SHORT_WAIT)) as resp:
+                status, body = resp.status, await resp.text()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            return self.away(False, f"Hermes at {self.url} answered /models and then not /capabilities "
+                             f"({type(e).__name__}" + (f": {e}" if str(e) else "") + ")")
+        if status == 429 or status >= 500:
+            return self.away(False, f"Hermes at {self.url} answers /capabilities with HTTP {status}: it may be "
+                             "starting, or busy")
+        try:
+            features = json.loads(body)["features"] if status == 200 else {}
+            missing = [name for name in RUNS if not features.get(name)]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            features, missing = {}, list(RUNS)
+        if missing:
+            return self.away(True, f"Hermes at {self.url} has no runs API, which the bridge hands its requests to "
+                             f"(GET /capabilities: HTTP {status}, without {', '.join(missing)}): that Hermes is "
+                             "too old for this bridge and has to be updated")
+        self.model, self.took, self.steers = model, took, bool(features.get("run_steer"))
         self.up, self.why, self.wrong = True, None, False
         return None
 
@@ -181,73 +226,155 @@ class Hermes(Agent):
         if self.model is None and (why := await self.reach()):  # not reached yet: this request was the next try
             self.gone(why)  # watch() may have reached it a moment before this try failed: it is to ask again
             raise RuntimeError(why)
-        system = self.prompt() + "\n" + "\n".join(status)  # the prompt ends with its "Device status" section
+        instructions = self.prompt() + "\n" + "\n".join(status)  # the prompt ends with its "Device status" section
         # only the new request: Hermes takes the history from the session
         content = "\n".join(list(notes) + [text])
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
-        body = {"model": self.model, "stream": True, "messages": messages}
-        headers = {**self.headers, "X-Hermes-Session-Id": session, "X-Hermes-Session-Key": self.args.session_key}
-        log(f"Hermes ← POST /chat/completions: session {session}, {len(content)} chars", conv)
+        headers = {**self.headers, "X-Hermes-Session-Key": self.args.session_key}
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=self.args.hermes_timeout)
         try:
-            async with self.http.post(f"{self.url}/chat/completions", json=body, headers=headers,
-                                      timeout=timeout) as resp:
-                log(f"Hermes → HTTP {resp.status} {resp.headers.get('Content-Type', '')}", conv)
-                if (answered := resp.headers.get("X-Hermes-Session-Id")) and answered != session:
-                    # Hermes moves a session on when it compresses it; the core follows it there
-                    log(f"Hermes session {session} continues as {answered}", conv)
-                    if moved is not None:
-                        moved(answered)
-                if resp.status in (401, 403):  # the key: watch() says what to mend, in words
-                    self.gone(f"Hermes at {self.url} does not take the key (HTTP {resp.status})")
-                if resp.status != 200:
-                    raise RuntimeError(f"Hermes: HTTP {resp.status} {(await resp.text())[:500]}")
-                event, chunks, chars, waiting = None, 0, 0, time.monotonic()
-                async for raw in resp.content:
-                    line = raw.decode(errors="replace").strip()
-                    if getattr(self.args, "verbose", False) and line:
-                        log(f"Hermes → {line[:300]}", conv)
-                    if not line:
-                        event = None
-                        continue
-                    if line.startswith("event:"):
-                        event = line[6:].strip()
-                        continue
-                    if not line.startswith("data:"):
-                        if not line.startswith(":"):
-                            log(f"Hermes → unexpected line {line[:200]!r}", conv)
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        log(f"Hermes → [DONE]: {chunks} chunks, {chars} chars", conv)
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        log(f"Hermes → not JSON: {data[:200]!r}", conv)
-                        continue
-                    chunks += 1
-                    if event == "hermes.tool.progress" or chunk.get("object") == "hermes.tool.progress":
-                        exchange.mark("first_tool")
-                        log(f"Hermes → tool: {json.dumps(chunk, ensure_ascii=False)[:300]}", conv)
-                        continue
-                    if "error" in chunk:
-                        raise RuntimeError(f"Hermes stream error: {chunk['error']}")
-                    for choice in chunk.get("choices", []):
-                        if delta := (choice.get("delta") or {}).get("content"):
-                            if "first_token" not in exchange.marks:
-                                log(f"Hermes → first token after {(time.monotonic() - waiting) * 1000:.0f} ms", conv)
-                            exchange.mark("first_token")
-                            chars += len(delta)
-                            yield delta
-                        if reason := choice.get("finish_reason"):
-                            log(f"Hermes → finish_reason {reason}", conv)
-                else:
-                    log(f"Hermes → stream closed without [DONE]: {chunks} chunks, {chars} chars", conv)
-        except aiohttp.ClientConnectionError as e:
+            while content is not None:
+                # no `model`: on this route Hermes would take it for an order to answer with another model
+                body = {"input": content, "session_id": session, "instructions": instructions}
+                log(f"Hermes ← POST /runs: session {session}, {len(content)} chars", conv)
+                # the start is left to finish when this task is cancelled in the middle of it: the run has begun at
+                # Hermes by then, and only its id, which the answer has, can stop it
+                starting = asyncio.ensure_future(self.start(body, headers, conv))
+                try:
+                    run = await asyncio.shield(starting)
+                except asyncio.CancelledError:
+                    starting.add_done_callback(lambda started: started.cancelled() or started.exception()
+                                               or self.stop(started.result(), conv))
+                    raise
+                self.run, content, over, events, chars, waiting = run, None, False, 0, 0, time.monotonic()
+                try:
+                    async with self.http.get(f"{self.url}/runs/{run}/events", headers=self.headers,
+                                             timeout=timeout) as resp:
+                        if resp.status != 200:
+                            raise RuntimeError(f"Hermes: the events of {run}: HTTP {resp.status} "
+                                               f"{(await resp.text())[:500]}")
+                        async for raw in resp.content:
+                            line = raw.decode(errors="replace").strip()
+                            if getattr(self.args, "verbose", False) and line:
+                                log(f"Hermes → {line[:300]}", conv)
+                            if not line.startswith("data:"):  # a comment (": keepalive"), the event's number, a gap
+                                if line and not line.startswith((":", "id:", "event:", "retry:")):
+                                    log(f"Hermes → unexpected line {line[:200]!r}", conv)
+                                continue
+                            try:
+                                event = json.loads(line[5:])
+                                kind = event["event"]  # the event's name is in its data: there is no `event:` line
+                            except (ValueError, KeyError, TypeError):
+                                log(f"Hermes → not an event: {line[5:].strip()[:200]!r}", conv)
+                                continue
+                            events += 1
+                            if kind == "message.delta":
+                                if delta := event.get("delta"):
+                                    if "first_token" not in exchange.marks:
+                                        log("Hermes → first token after "
+                                            f"{(time.monotonic() - waiting) * 1000:.0f} ms", conv)
+                                    exchange.mark("first_token")
+                                    chars += len(delta)
+                                    yield delta
+                                continue
+                            told = json.dumps({key: value for key, value in event.items() if key not in ENVELOPE},
+                                              ensure_ascii=False)
+                            if kind == "tool.started":
+                                exchange.mark("first_tool")
+                                log(f"Hermes → tool: {told[:300]}", conv)
+                            elif kind in ("tool.completed", "run.steered", "run.queued", "replay.truncated",
+                                          "clarify.request"):
+                                log(f"Hermes → {kind}: {told[:300]}", conv)
+                            elif kind == "approval.request":
+                                # the run waits for a person to allow something, and a speaker has no way to ask
+                                # one: leaving here stops it
+                                asked = {key: str(event[key])[:300] for key in ("kind", "command", "description")
+                                         if event.get(key)}
+                                log(f"Hermes → approval.request, which a speaker cannot answer: the run is stopped. "
+                                    f"Asked for: {json.dumps(asked, ensure_ascii=False)}", conv)
+                                raise RuntimeError("Hermes asked for an approval, which the speaker cannot give: "
+                                                   f"{asked.get('description') or asked.get('command') or kind}")
+                            elif kind in ENDS:
+                                over = True
+                                log(f"Hermes → {kind}: {events} events, {chars} chars", conv)
+                                if kind != "run.completed":  # failed, shut down with its gateway, stopped by another
+                                    raise RuntimeError(f"Hermes: {kind}: "
+                                                       f"{str(event.get('error') or told)[:500]}")
+                                # a change Hermes took and did not get to: it is asked now, and answered after this
+                                if content := event.get("pending_steer") or None:
+                                    log(f"Hermes → a change it did not get to ({len(content)} chars) is asked as "
+                                        "one more run", conv)
+                                break
+                        else:
+                            log(f"Hermes → stream closed without the run's end: {events} events, {chars} chars",
+                                conv)
+                finally:
+                    if self.run == run:
+                        self.run = None
+                    if not over:  # dropped, or failed on the way: Hermes works on until it is told to stop
+                        self.stop(run, conv)
+        except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
             # it could not be reached, or went away in the middle: watch() finds out and says when it is back
             self.gone(f"Hermes does not answer at {self.url} ({type(e).__name__}" + (f": {e}" if str(e) else "") + ")")
             raise
+
+    async def start(self, body, headers, conv):
+        """Starts a run and gives its id."""
+        async with self.http.post(f"{self.url}/runs", json=body, headers=headers,
+                                  timeout=aiohttp.ClientTimeout(total=SHORT_WAIT)) as resp:
+            status, answer = resp.status, await resp.text()
+        if status in (401, 403):  # the key: watch() says what to mend, in words
+            self.gone(f"Hermes at {self.url} does not take the key (HTTP {status})")
+        try:
+            run = json.loads(answer)["run_id"] if status == 202 else None
+        except (ValueError, KeyError, TypeError):
+            run = None
+        if not run or not isinstance(run, str):
+            log(f"Hermes → HTTP {status}, and no run", conv)
+            raise RuntimeError(f"Hermes: HTTP {status} {answer[:500]}")
+        log(f"Hermes → HTTP {status}: {run}", conv)
+        return run
+
+    def stop(self, run, conv=None):
+        """Has Hermes stop a run nobody waits for any more, without anyone waiting for that either: whoever dropped
+        the request is on its way out, cancelled or closing the stream, and is neither held up nor told."""
+        task = asyncio.ensure_future(self.stopped(run, conv))
+        self.stopping.add(task)  # the loop holds a task weakly: it is kept here until it is done
+        task.add_done_callback(self.stopping.discard)
+
+    async def stopped(self, run, conv):
+        log(f"Hermes ← POST /runs/{run}/stop", conv)
+        try:
+            async with self.http.post(f"{self.url}/runs/{run}/stop", headers=self.headers,
+                                      timeout=aiohttp.ClientTimeout(total=SHORT_WAIT)) as resp:
+                log(f"Hermes → HTTP {resp.status} {' '.join((await resp.text()).split())[:200]}", conv)
+        except Exception as e:  # noqa: BLE001 - nobody is there to be told
+            log(f"Hermes → {run} was not stopped and may work on there: {type(e).__name__}"
+                + (f": {e}" if str(e) else ""), conv)
+
+    async def steer(self, text, conversation=None):
+        conv, run = conversation, self.run
+        if run is None:
+            log("Hermes: no request under way to hand the change to", conv)
+            return False
+        if not self.steers:
+            log("Hermes: this Hermes takes no change to a run under way (no run_steer in its /capabilities)", conv)
+            return False
+        log(f"Hermes ← POST /runs/{run}/steer: {len(text)} chars", conv)
+        try:
+            async with self.http.post(f"{self.url}/runs/{run}/steer", json={"text": text}, headers=self.headers,
+                                      timeout=aiohttp.ClientTimeout(total=SHORT_WAIT)) as resp:
+                status, body = resp.status, await resp.text()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            log(f"Hermes → the change did not get there: {type(e).__name__}" + (f": {e}" if str(e) else ""), conv)
+            return False
+        try:
+            answer = json.loads(body)
+            took = status == 200 and answer["accepted"] is True
+            code = None if took else answer["error"]["code"]
+        except (ValueError, KeyError, TypeError):
+            took, code = False, " ".join(body.split())[:200]
+        log(f"Hermes → HTTP {status}: the change " + ("is with the run" if took else f"was not taken, {code}"), conv)
+        return took
 
     # ------------------------------------------------------------ its services, for the voice model's prompt
 

@@ -610,3 +610,7 @@ class Assistant:
         async with contextlib.aclosing(stream):
             async for delta in stream:
                 yield delta
+
+    async def steer_agent(self, text, conv):
+        """The change to the request under way, handed to the agent: whether it took it (agents' `steer`)."""
+        return self.agent is not None and await self.agent.steer(text, conv)

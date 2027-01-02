@@ -5,7 +5,8 @@ model's speech down for the whole conversation: the model hears the room while i
 user has finished or interrupts, and answers small talk and general questions in its own voice. Work it cannot do it
 hands to the agent, when the bridge has one (the package `agents`), with three tools:
 `ask_agent` starts a task (one request to the agent in the bridge's session, voice.py's `ask_agent`), `steer_agent`
-changes the task under way (that request is dropped and a new one carries the change) and `cancel_agent` stops it.
+changes the task under way (the change is handed to the agent for the request it is working on, which goes on; for
+an agent that cannot take one, that request is dropped and a new one carries the change) and `cancel_agent` stops it.
 The agent's answer is spoken sentence by sentence as it streams, each as a `force_message`: the exact text in the
 model's voice, with no second pass through the model. Without an agent the model is not offered these tools, its
 prompt leaves out the passages about an agent (`fitted`), and the rest is the same. The speaker's own
@@ -798,6 +799,43 @@ class LiveConversation:
         if self.thinking:
             self.thinking = None
             self.spawn(self.app.board.sound("stop", self))
+
+    def steer(self, change):
+        """The user changed the task under way: the change goes to the request the agent is working on
+        (`hand_over`). Not waited for: the model has its answer at once."""
+        self.spawn(self.hand_over(change, self.request, self.asked))
+
+    async def hand_over(self, change, request, number):
+        """Hands a change to the agent for its request under way (`request`, the conversation's `number`th). An
+        agent that takes it goes on with what it has done, and the answer that comes is the answer to the task as
+        changed: nothing is dropped and nothing starts. For one that does not (it has no such thing, it refused)
+        the request is dropped and a new one carries the change. With the change the agent is told who said it, as
+        with a request, and nothing else: it has the talk so far from the request, and the notes wait for the next
+        one."""
+        try:
+            heard = await self.app.voice_tag(self.heard, self)  # who said the utterance that led to the change
+            took = await self.app.steer_agent(f"{heard.text} {change}" if heard else change, self)
+        except Exception as e:  # noqa: BLE001 - the change is not lost: it goes the way of one that was not taken
+            log(f"ERROR handing a change to the agent: {type(e).__name__}: {e}", self)
+            traceback.print_exc()
+            took = False
+        if took:
+            log(f"the change went to request {number} under way: {change!r}", self)
+        elif self.request is not request or self.ending:
+            # handing it over took a moment, and the user has cancelled or cut in meanwhile, asked for a new
+            # session or ended the conversation: the task the change was for is no longer wanted
+            log(f"the agent did not take the change, and request {number} is no longer wanted: the change is left "
+                f"at that: {change!r}", self)
+        elif request.done():
+            # it finished by itself meanwhile, and its answer may still be waiting to be said: as in steer_agent
+            # when it finds no task, what the user adds is the next one
+            log(f"the agent did not take the change, and request {number} is over: the change is taken as a new "
+                "task", self)
+            self.delegate(change)
+        else:
+            log(f"the agent did not take the change to request {number}: it is asked anew", self)
+            self.drop_task("the user changed it")
+            self.delegate(change, changed=True)
 
     def context(self):
         """The latest of what was said aloud: the request the agent gets is the model's restatement, and the agent's

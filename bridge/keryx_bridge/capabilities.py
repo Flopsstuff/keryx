@@ -237,8 +237,9 @@ def steer_agent(bridge, caller, arguments):
         conversation.delegate(text)
         return {"status": "working", "note": "The earlier task was already finished, so this was started as a "
                                              "new one."}
-    conversation.drop_task("the user changed it")
-    conversation.delegate(text, changed=True)
+    # handed to the request under way, which goes on with what it has done; an agent that cannot take a change
+    # gets the request anew with it (LiveConversation.hand_over)
+    conversation.steer(text)
     return {"status": "steered"}
 
 
